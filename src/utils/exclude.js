@@ -550,6 +550,7 @@ const excludedProtocols = [
   { id: '7873', slug: 'kerne' },
   { id: '7674', slug: 'travessia-credit' },
   { id: '7029', slug: 'kuru-clob' }, // vaults ~empty since 2026-11-17 ($657 + $655 + $0, zero volume), every row below the tvl floor
+  { id: '1881', slug: 'toros' }, // yield vaults deprecated on toros.finance (2026-11-27); live products are leveraged tokens with $482 tvl, below the 1k tvl floor
 ];
 
 const excludeAdaptors = excludedProtocols.map((protocol) => protocol.slug);
@@ -1095,6 +1096,8 @@ const excludePools = [
   '0xc25a3a3b969415c80451098fa907ec722572917f-concentrator',
   '0x91993f2101cc758D0dEB7279d41e880F7dEFe827',
   '0xd85E038593d7A098614721EaE955EC2022B9B91B',
+  // meta-pool-eth old mpETH vault: exploited 2025-06-17 (free mint via ERC4626 mint()), stake reissued as spETH
+  '0x48AFbBd342F64EF8a9Ab1C143719b63C2AD81710',
 
   // merkl pools exclusion (with PAST flag)
   '0x559bb05b8f019aefd579d5a8d6e307520eb51c1b-merkl',
