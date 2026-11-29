@@ -149,6 +149,75 @@ const getLendingApy = async (chain) => {
   }
 };
 
+// Sui: lending runs on the same Liquidity layer model as EVM, but in Move objects with no resolver.
+// Each LendingState<T> is one fToken market supplying into its TokenReserve<T>; the TVL adapter
+// reads the same reserves (DefiLlama-Adapters projects/fluid, package 0x03dbce0f...).
+const SUI_LENDING_STATE =
+  '0xc63078660d7e3ed001e565b8bd7e2e6eb7313ef809051165cda901621e1db842::lending_state::LendingState';
+const SUI_EXCHANGE_PRICES_PRECISION = 1e12;
+
+const getSuiLendingApy = async () => {
+  try {
+    const { objects } = await utils.suiGraphql(
+      `query ($type: String!) { objects(first: 50, filter: { type: $type }) {
+        nodes { address asMoveObject { contents { type { repr } json } } }
+      } }`,
+      { type: SUI_LENDING_STATE }
+    );
+    const markets = objects.nodes.map(({ address, asMoveObject }) => {
+      const { repr } = asMoveObject.contents.type;
+      return {
+        address,
+        coinType: repr.slice(repr.indexOf('<') + 1, -1),
+        ...asMoveObject.contents.json,
+      };
+    });
+    if (!markets.length) return [];
+
+    const reserves = await utils.suiObjectFields(markets.map((m) => m.reserve_id));
+    const prices = (
+      await utils.getPriceApiData(
+        `/prices/current/${markets.map((m) => `sui:${m.coinType}`).join(',')}`
+      )
+    ).coins;
+
+    return markets
+      .map((market, i) => {
+        const reserve = reserves[i];
+        const price = prices[`sui:${market.coinType}`];
+        if (!reserve || !price) return null;
+        const supplyExchangePrice = Number(reserve.supply_exchange_price) / SUI_EXCHANGE_PRICES_PRECISION;
+        const borrowExchangePrice = Number(reserve.borrow_exchange_price) / SUI_EXCHANGE_PRICES_PRECISION;
+        const supplyWithInterest = Number(reserve.total_supply_with_interest) * supplyExchangePrice;
+        const borrowWithInterest = Number(reserve.total_borrow_with_interest) * borrowExchangePrice;
+        // Interest is earned on interest-bearing debt and paid to interest-bearing supply, net of the
+        // reserve fee (borrow_rate and fee are in 1e4, so 177 = 1.77% and 1000 = 10%)
+        const apyBase =
+          supplyWithInterest > 0
+            ? (Number(reserve.borrow_rate) / 100) *
+              (borrowWithInterest / supplyWithInterest) *
+              (1 - Number(reserve.fee) / 1e4)
+            : 0;
+        const supplied =
+          (Number(market.supply.value) * Number(market.liquidity_exchange_price)) /
+          SUI_EXCHANGE_PRICES_PRECISION;
+        return {
+          project: 'fluid-lending',
+          pool: `sui_${market.address}`,
+          tvlUsd: (supplied / 10 ** price.decimals) * price.price,
+          symbol: price.symbol,
+          underlyingTokens: [market.coinType],
+          chain: utils.formatChain('sui'),
+          apyBase: Number(apyBase.toFixed(2)),
+        };
+      })
+      .filter((i) => i && utils.keepFinite(i));
+  } catch (error) {
+    console.error('Error fetching lending APY for sui:', error);
+    return [];
+  }
+};
+
 // Vault Functions
 const getVaultApy = async (chain) => {
   try {
@@ -367,12 +436,13 @@ const calculateVaultPoolData = (
 
 // Main Function
 const apy = async () => {
-  const [lendingData, vaultData] = await Promise.all([
+  const [lendingData, vaultData, suiLendingData] = await Promise.all([
     Promise.all(CONSTANTS.SUPPORTED_CHAINS.map(getLendingApy)),
     Promise.all(CONSTANTS.SUPPORTED_CHAINS.map(getVaultApy)),
+    getSuiLendingApy(),
   ]);
   // Combine and flatten both arrays
-  return [...lendingData.flat(), ...vaultData.flat()];
+  return [...lendingData.flat(), ...vaultData.flat(), ...suiLendingData];
 };
 
 module.exports = {
