@@ -99,7 +99,18 @@ function isMissingArchiveStateError(error) {
 
 // Get historical price data with fallback
 async function getHistoricalPrice(aggregatorAddress, chain, latestRound) {
-  const historicalTimestamp = latestRound.updatedAt - LOOKBACK_DAYS * SECONDS_PER_DAY;
+  const historicalTimestamp =
+    latestRound.updatedAt - LOOKBACK_DAYS * SECONDS_PER_DAY;
+
+  // A feed younger than the lookback has no round at the target block, so
+  // measure from its first round instead: the longest window it has.
+  const firstRound = await getRoundById(aggregatorAddress, chain, 1).catch(
+    () => null
+  );
+  if (firstRound && firstRound.updatedAt > historicalTimestamp) {
+    return firstRound;
+  }
+
   const [historicalBlock] = await utils.getBlocksByTime(
     [historicalTimestamp],
     chain
