@@ -23,7 +23,6 @@ const poolsQuery = `
     ) {
       id
       communityFee
-      fee
       totalValueLockedUSD
       token0 { id symbol }
       token1 { id symbol }
@@ -193,18 +192,13 @@ async function apy() {
         pool: pool.id.toLowerCase(),
         chain: utils.formatChain(CHAIN),
         project: PROJECT,
-        symbol: utils.formatSymbol(
-          `${pool.token0.symbol}-${pool.token1.symbol}`
-        ),
+        symbol: `${pool.token0.symbol}-${pool.token1.symbol}`,
         tvlUsd,
         underlyingTokens: [pool.token0.id, pool.token1.id].map((id) =>
           id.toLowerCase()
         ),
-        poolMeta:
-          communityFee >= COMMUNITY_FEE_DENOMINATOR
-            ? `${Number(pool.fee) / 10000}% gauged`
-            : `${Number(pool.fee) / 10000}%`,
-        url: `https://kittenswap.finance/pool/${pool.id.toLowerCase()}/new-position`,
+        poolMeta: 'Dynamic Fees',
+        url: `https://app.kittenswap.finance/pool/${pool.id.toLowerCase()}/new-position`,
         volumeUsd1d: latest?.volume || 0,
         volumeUsd7d: windowDays
           .slice(0, 7)
@@ -237,5 +231,5 @@ module.exports = {
   protocolId: '6622',
   timetravel: false,
   apy,
-  url: 'https://kittenswap.finance/pools',
+  url: 'https://app.kittenswap.finance/pools',
 };
