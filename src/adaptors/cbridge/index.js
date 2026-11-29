@@ -20,7 +20,7 @@ const topLvl = async () => {
   // using our chain names
   const chainMapping = await utils.getData('https://api.llama.fi/chains');
 
-  const url = 'https://cbridge-prod2.celer.network/v1/getLPInfoList';
+  const url = 'https://cbridge-prod2.celer.app/v1/getLPInfoList';
   let data = (await utils.getData(url)).lp_info;
   for (const el of data) {
     el['chainString'] = chainMapping.find(
