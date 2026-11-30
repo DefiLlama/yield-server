@@ -3,6 +3,10 @@ const basicDataFeedAbi = require('./abi/basicDatafeedAbi.json');
 const utils = require('../utils');
 
 const SECONDS_PER_DAY = 86400;
+// Several feeds (e.g. mM1USD) only update every ~2 weeks, so a 6-day lookback
+// always lands on the previous round and annualizes a single NAV step. A 30-day
+// window spans several rounds on sparse feeds and smooths step-wise accrual.
+const LOOKBACK_DAYS = 30;
 
 // Get aggregator address from data feed contract
 async function getAggregatorAddress(dataFeedAddress, chain) {
@@ -95,7 +99,18 @@ function isMissingArchiveStateError(error) {
 
 // Get historical price data with fallback
 async function getHistoricalPrice(aggregatorAddress, chain, latestRound) {
-  const historicalTimestamp = latestRound.updatedAt - 6 * SECONDS_PER_DAY;
+  const historicalTimestamp =
+    latestRound.updatedAt - LOOKBACK_DAYS * SECONDS_PER_DAY;
+
+  // A feed younger than the lookback has no round at the target block, so
+  // measure from its first round instead: the longest window it has.
+  const firstRound = await getRoundById(aggregatorAddress, chain, 1).catch(
+    () => null
+  );
+  if (firstRound && firstRound.updatedAt > historicalTimestamp) {
+    return firstRound;
+  }
+
   const [historicalBlock] = await utils.getBlocksByTime(
     [historicalTimestamp],
     chain
