@@ -99,6 +99,8 @@ const tokensPerSecond = (rateRaw, decimals) => {
 const dayStart = () => Math.floor(Date.now() / 1000 / 86400) * 86400;
 
 async function apy() {
+  const today = dayStart();
+
   const [pools, farmings] = await Promise.all([
     paginate(ANALYTICS_URL, poolsQuery, 'pools', {
       minTvl: String(MIN_TVL_USD),
@@ -156,8 +158,6 @@ async function apy() {
     }
   }
 
-  const today = dayStart();
-
   return pools
     .map((pool) => {
       const tvlUsd = Number(pool.totalValueLockedUSD);
@@ -197,7 +197,10 @@ async function apy() {
         underlyingTokens: [pool.token0.id, pool.token1.id].map((id) =>
           id.toLowerCase()
         ),
-        poolMeta: 'Dynamic Fees',
+        poolMeta:
+          communityFee >= COMMUNITY_FEE_DENOMINATOR
+            ? 'Dynamic Fees, gauged'
+            : 'Dynamic Fees',
         url: `https://app.kittenswap.finance/pool/${pool.id.toLowerCase()}/new-position`,
         volumeUsd1d: latest?.volume || 0,
         volumeUsd7d: windowDays
