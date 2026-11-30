@@ -84,14 +84,43 @@ function buildPool(vault, tvlUsd) {
 // A campaign hook can redirect every reward to a fixed recipient. When that
 // recipient is the vault itself, depositors are not paid by Merkl: the rewards
 // are claimed into the vault and the API already reports them as rewardsApy.
-const paysDepositors = (opportunity) => {
-  const vault = opportunity.identifier.toLowerCase();
-  return !(opportunity.campaigns || []).some((campaign) =>
-    (campaign.params?.hooks || []).some(
-      (hook) => hook.recipient?.toLowerCase() === vault
-    )
+const isRedirectedToVault = (campaign, vault) =>
+  (campaign.params?.hooks || []).some(
+    (hook) => hook.recipient?.toLowerCase() === vault
   );
-};
+
+// Passed to addMerklRewardApy as its opportunity filter. The helper only
+// filters whole opportunities, so the redirected campaigns are removed from
+// the opportunity in place and its other campaigns still count. Without a
+// per-campaign APR left to count, the opportunity APR cannot be split and the
+// opportunity is dropped.
+function dropRedirectedCampaigns(opportunity) {
+  const vault = opportunity.identifier.toLowerCase();
+  const redirected = new Set(
+    (opportunity.campaigns || [])
+      .filter((campaign) => isRedirectedToVault(campaign, vault))
+      .map((campaign) => String(campaign.campaignId))
+  );
+  if (!redirected.size) return true;
+
+  const keep = (campaignId) => !redirected.has(String(campaignId));
+  const aprBreakdowns = (opportunity.aprRecord?.breakdowns || []).filter((x) =>
+    keep(x.identifier)
+  );
+  if (!aprBreakdowns.some((x) => x.type === 'CAMPAIGN')) return false;
+
+  opportunity.aprRecord.breakdowns = aprBreakdowns;
+  opportunity.campaigns = opportunity.campaigns.filter((campaign) =>
+    keep(campaign.campaignId)
+  );
+  if (opportunity.rewardsRecord?.breakdowns) {
+    opportunity.rewardsRecord.breakdowns =
+      opportunity.rewardsRecord.breakdowns.filter((x) =>
+        keep(x.onChainCampaignId)
+      );
+  }
+  return true;
+}
 
 // rewardsApy and vestingApy from the API are paid in the vault asset. Merkl
 // campaigns paid to depositors are separate rewards the API does not report,
@@ -147,7 +176,7 @@ const apy = async () => {
     ),
     MERKL_PROTOCOL_ID,
     undefined,
-    paysDepositors
+    dropRedirectedCampaigns
   );
 
   return pools.map((pool, i) => withRewards(pool, vaults[i]));
