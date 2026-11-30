@@ -98,7 +98,7 @@ const apy = async () => {
     })
   ).output.map((o, i) => o.output);
 
-  return Object.entries(tokens).map((token, i) => {
+  const pools = Object.entries(tokens).map((token, i) => {
     const underlying = token[1].address;
 
     const underlyingPrice = tokenPrices[`ethereum:${underlying}`]?.price;
@@ -131,6 +131,9 @@ const apy = async () => {
       rewardTokens: apyReward > 0 ? [rewardToken] : null,
     };
   });
+
+  // a token the price api does not know gives a NaN tvl: leave that pool out
+  return pools.filter((p) => utils.keepFinite(p));
 };
 
 module.exports = {
