@@ -2,8 +2,10 @@ const axios = require('axios');
 const sdk = require('@defillama/sdk');
 const providers = require('@defillama/sdk/build/providers.json');
 const utils = require('../utils');
+const { addMerklRewardApy } = require('../merkl/merkl-additional-reward');
 
 const FUSION_API_URL = 'https://api.ipor.io/v2/fusion/vaults';
+const MERKL_PROTOCOL_ID = 'ipor';
 
 const CHAINS = [
   'ethereum',
@@ -63,8 +65,7 @@ async function getTvlUsdByVault(chain, addresses) {
 function buildPool(vault, tvlUsd) {
   const chain = CHAIN_BY_ID[vault.chainId];
   // underlyingAssetApy is intentionally left out: DefiLlama manages it on the frontend
-  const apyReward = toNumber(vault.rewardsApy) + toNumber(vault.vestingApy);
-
+  // apyReward and rewardTokens are set in withRewards
   return {
     pool: vault.address,
     chain,
@@ -72,13 +73,44 @@ function buildPool(vault, tvlUsd) {
     symbol: vault.asset,
     tvlUsd,
     apyBase: toNumber(vault.apy),
-    apyReward,
     underlyingTokens: [vault.assetAddress],
-    ...(apyReward > 0 && { rewardTokens: [vault.assetAddress] }),
     poolMeta: vault.name,
     url: `https://app.ipor.io/fusion/${
       IPOR_CHAIN_NAME[chain] || chain
     }/${vault.address.toLowerCase()}`,
+  };
+}
+
+// A campaign hook can redirect every reward to a fixed recipient. When that
+// recipient is the vault itself, depositors are not paid by Merkl: the rewards
+// are claimed into the vault and the API already reports them as rewardsApy.
+const paysDepositors = (opportunity) => {
+  const vault = opportunity.identifier.toLowerCase();
+  return !(opportunity.campaigns || []).some((campaign) =>
+    (campaign.params?.hooks || []).some(
+      (hook) => hook.recipient?.toLowerCase() === vault
+    )
+  );
+};
+
+// rewardsApy and vestingApy from the API are paid in the vault asset. Merkl
+// campaigns paid to depositors are separate rewards the API does not report,
+// so they are added on top with their own reward tokens.
+function withRewards(pool, vault) {
+  const merklApy = pool.apyReward || 0;
+  const apiApy = toNumber(vault.rewardsApy) + toNumber(vault.vestingApy);
+  const rewardTokens = [
+    ...new Set([
+      ...(apiApy > 0 ? [vault.assetAddress] : []),
+      ...(merklApy > 0 ? pool.rewardTokens || [] : []),
+    ]),
+  ];
+  const { rewardTokens: _merklTokens, ...rest } = pool;
+
+  return {
+    ...rest,
+    apyReward: apiApy + merklApy,
+    ...(rewardTokens.length > 0 && { rewardTokens }),
   };
 }
 
@@ -109,9 +141,16 @@ const apy = async () => {
     Object.assign(tvlUsdByVault, await getTvlUsdByVault(chain, addresses));
   }
 
-  return vaults.map((vault) =>
-    buildPool(vault, tvlUsdByVault[vault.address.toLowerCase()])
+  const pools = await addMerklRewardApy(
+    vaults.map((vault) =>
+      buildPool(vault, tvlUsdByVault[vault.address.toLowerCase()])
+    ),
+    MERKL_PROTOCOL_ID,
+    undefined,
+    paysDepositors
   );
+
+  return pools.map((pool, i) => withRewards(pool, vaults[i]));
 };
 
 module.exports = {
