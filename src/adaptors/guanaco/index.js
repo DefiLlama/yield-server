@@ -73,7 +73,7 @@ async function apy() {
   const [markets, history, prices, metadata] = await Promise.all([
     getMarkets(), get(api + '/market-history', { protocol: 'guanaco' }),
     get('https://coins.llama.fi/prices/current/coingecko:bitcoin-cash'),
-    get('https://guanaco.fi/api/tokens').catch(() => []),
+    get('https://guanaco.fi/api/tokens'),
   ]);
   const end = Math.min(history.indexedThrough, history.end);
   const now = Date.now() / 1000;
@@ -84,11 +84,15 @@ async function apy() {
   const price = prices.coins['coingecko:bitcoin-cash'];
   if (!(price.price > 0) || !(Math.abs(now - price.timestamp) < 3 * 3600))
     throw new Error('Missing or stale BCH price');
-  const symbols = new Map((Array.isArray(metadata) ? metadata : []).map(token => [token?.token_id, token?.bcmr?.token?.symbol]));
+  if (!Array.isArray(metadata)) throw new Error('Invalid Guanaco token metadata');
+  const symbols = new Map(metadata.map(token => [token?.token_id, token?.bcmr?.token?.symbol]));
   const histories = new Map(history.assets.map(asset => [asset.category, asset]));
   const volumes = new Map();
   const pools = [];
   for (const { category, feeLevel, sats } of markets) {
+    const symbol = symbols.get(category);
+    if (typeof symbol !== 'string' || !symbol.trim()) continue;
+
     if (!volumes.has(category)) {
       const total = await volumeInSats(category, undefined, end);
       const byTier = new Map();
@@ -110,12 +114,12 @@ async function apy() {
     pools.push({
       pool: 'guanaco-' + category + '-' + feeLevel + '-bitcoincash',
       project: 'guanaco', chain: 'Bitcoincash',
-      symbol: 'BCH-' + (symbols.get(category) || category),
+      symbol: 'BCH-' + symbol.trim(),
       poolMeta: tierBps[feeLevel] / 100 + '% fee tier',
       token: null,
       tvlUsd: liquidityBch * price.price,
       volumeUsd1d: volume * price.price,
-      apyBase: Math.expm1(365 * Math.log1p(feesBch / liquidityBch)) * 100,
+      apyBase: (feesBch * 365 / liquidityBch) * 100,
     });
   }
   return pools;
