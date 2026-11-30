@@ -103,7 +103,10 @@ const apy = async () => {
 
     const underlyingPrice = tokenPrices[`ethereum:${underlying}`]?.price;
 
-    const tvlUsd = (underlyingPrice * totalSupply[i]) / 10 ** decimals[i];
+    // an LP token is worth exchangeRateCurrent underlying tokens, not one
+    const exchangeRate = liquidityPools[underlying].exchangeRateCurrent / 1e18;
+    const tvlUsd =
+      (underlyingPrice * totalSupply[i] * exchangeRate) / 10 ** decimals[i];
 
     const apyReward = rewardApr(
       {
