@@ -75,10 +75,16 @@ const chainPools = async (chain) => {
   if (!pools.length) return [];
 
   const now = Math.floor(Date.now() / 1000);
+  // the 30d block is required (apyBase); the 7d one is optional (apyBase7d)
   const [block7d, block30d] = await Promise.all([
-    utils.getPriceApiData(`/block/${chain}/${now - 86400 * 7}`),
-    utils.getPriceApiData(`/block/${chain}/${now - 86400 * 30}`),
-  ]).then((res) => res.map((r) => r.height));
+    utils
+      .getPriceApiData(`/block/${chain}/${now - 86400 * 7}`)
+      .then((r) => r.height)
+      .catch(() => null),
+    utils
+      .getPriceApiData(`/block/${chain}/${now - 86400 * 30}`)
+      .then((r) => r.height),
+  ]);
 
   const mc = async (abi, calls, block) =>
     (
@@ -99,7 +105,7 @@ const chainPools = async (chain) => {
   }));
   const [rateNow, rate7d, rate30d, assetDecimals] = await Promise.all([
     mc(convertToAssetsAbi, oneShare),
-    mc(convertToAssetsAbi, oneShare, block7d),
+    block7d ? mc(convertToAssetsAbi, oneShare, block7d) : pools.map(() => null),
     mc(convertToAssetsAbi, oneShare, block30d),
     mc(
       'erc20:decimals',
