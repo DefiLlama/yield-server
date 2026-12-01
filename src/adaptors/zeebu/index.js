@@ -47,6 +47,10 @@ const DECIMALS = {
   bsc: [18, 18],     // BSC-USD (18), ZBU (18)
 };
 
+// Only distributions from this trailing window count towards the APY, so the
+// rate drops when distributions stop instead of averaging over all history
+const REWARD_WINDOW_DAYS = 90;
+
 const apy = async () => {
   console.log("Starting APY calculation...");
   const results = [];
@@ -96,6 +100,8 @@ const apy = async () => {
 
     // Decode and sum up rewards
     let totalRewardsUsd = 0;  
+    const now = Math.floor(Date.now() / 1000);
+    const windowStart = now - REWARD_WINDOW_DAYS * 86400;
 
     for (const log of logs) {
       const dataHex = log.data;
@@ -110,6 +116,7 @@ const apy = async () => {
 
       const amount = Number(BigInt(amountHex).toString()) / 10 ** decimals; 
       const rewardTimestamp = parseInt(timestampHex, 16);
+      if (rewardTimestamp < windowStart) continue;
 
       // Fetch token price
       let tokenPrice;
@@ -132,9 +139,11 @@ const apy = async () => {
     console.log(`Total Rewards in USD for ${chain}: `, totalRewardsUsd);
 
     // APY Calculation
-    const now = Math.floor(Date.now() / 1000);
     const firstLogTimestamp = parseInt(logs[logs.length - 1].data.slice(66, 130), 16);
-    const daysSinceStart = (now - firstLogTimestamp) / 86400;
+    const daysSinceStart = Math.min(
+      (now - firstLogTimestamp) / 86400,
+      REWARD_WINDOW_DAYS
+    );
 
     if (daysSinceStart <= 0) {
       console.log(`Invalid daysSinceStart for ${chain}. Skipping APY calculation.`);
