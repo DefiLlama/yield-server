@@ -79,14 +79,15 @@ const resolveOsmosisToken = (denom) => {
 // data.osmosis.zone has published 8-figure `liquidity` for pools holding a few
 // base units (#2704, #2791). sqs values each pool from its on-chain balances,
 // so cap the summary figure by it.
-const SQS_BATCH = 100;
+const SQS_BATCH = 500;
+const SQS_MIN_LIQUIDITY_USD = 1000;
 
 const getSqsLiquidity = async (poolIds) => {
   const caps = {};
   for (let i = 0; i < poolIds.length; i += SQS_BATCH) {
     const ids = poolIds.slice(i, i + SQS_BATCH).join(',');
-    const pools = await utils.getData(
-      `https://sqs.osmosis.zone/pools?IDs=${ids}`
+    const pools = await utils.withRetry(() =>
+      utils.getData(`https://sqs.osmosis.zone/pools?IDs=${ids}`)
     );
     for (const p of pools) {
       if (p.liquidity_cap_error) continue;
@@ -113,7 +114,11 @@ const apy = async () => {
   const poolIds = [
     ...new Set(
       tvlData.data
-        .filter((pool) => aprData.data.some((i) => i.pool_id === pool.pool_id))
+        .filter(
+          (pool) =>
+            pool.liquidity >= SQS_MIN_LIQUIDITY_USD &&
+            aprData.data.some((i) => i.pool_id === pool.pool_id)
+        )
         .map((pool) => String(pool.pool_id))
     ),
   ];
