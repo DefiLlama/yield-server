@@ -12,6 +12,9 @@ const rewardApr = (underlyingToken, stakingPool, rewardToken) => {
 
   if (!enabled) return 0.0;
 
+  // without both prices there is no reward apr to compute
+  if (underlyingToken.price == null || rewardToken?.price == null) return 0.0;
+
   const underlyingTokenPrice = ethers.utils.parseUnits(
     underlyingToken.price.toString()
   );
