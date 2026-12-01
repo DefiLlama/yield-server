@@ -3,6 +3,27 @@ const utils = require('../utils');
 const { getUniqueAddresses } = require('@defillama/sdk/build/generalUtil');
 const BigNumber = require('bignumber.js');
 
+const FEE_TIERS = [100, 500, 3000, 10000];
+
+// Robinhood's own list of its stock tokens (the data behind docs.robinhood.com/chain/contracts).
+// It only names which tokens to look up; every amount below is read on-chain.
+const ROBINHOOD_ASSETS_URL = 'https://api.robinhood.com/rhj/assets';
+const ROBINHOOD_CHAIN_ID = 4663;
+
+const getRobinhoodStockPairs = async (quoteTokens) => {
+  const data = await utils.getData(ROBINHOOD_ASSETS_URL);
+  const stocks = getUniqueAddresses(
+    data.assets
+      .filter((asset) => asset.status === 'ASSET_STATUS_ACTIVE')
+      .flatMap((asset) => asset.deployments || [])
+      .filter((d) => d.chainId === ROBINHOOD_CHAIN_ID && d.contractAddress)
+      .map((d) => d.contractAddress.toLowerCase())
+  );
+  return stocks.flatMap((stock) =>
+    quoteTokens.flatMap((quote) => FEE_TIERS.map((fee) => [stock, quote, fee]))
+  );
+};
+
 const chains = {
   bob: {
     factory: '0xcb2436774C3e191c85056d248EF4260ce5f27A9D',
@@ -16,6 +37,29 @@ const chains = {
     blockTime: 0.4,
     ui: 'uniswap',
   },
+  // Robinhood Chain has 450k+ pools, nearly all launchpad token/WETH, so the PoolCreated scan used for
+  // the other chains does not finish. Pools are looked up with getPool instead: each of Robinhood's
+  // stock tokens against WETH and USDG at every fee tier. Blocks come about every 0.1s and not at a
+  // fixed pace, so the 24h window starts at the block found by timestamp, and the Swap logs of all
+  // pools are read in one batched call.
+  robinhood: {
+    factory: '0x1f7d7550B1b028f7571E69A784071F0205FD2EfA',
+    getPairs: () =>
+      getRobinhoodStockPairs([
+        '0x0bd7d308f8e1639fab988df18a8011f41eacad73', // WETH
+        '0x5fc5360d0400a0fd4f2af552add042d716f1d168', // USDG
+      ]),
+    batchSwapLogs: true,
+    ui: 'uniswap-explore',
+  },
+};
+
+const POOL_URLS = {
+  oku: (chain, p) => `https://oku.trade/app/${chain}/liquidity/${p.address}`,
+  uniswap: (chain, p) =>
+    `https://app.uniswap.org/#/add/${p.token0}/${p.token1}/${p.fee}?chain=${chain}`,
+  'uniswap-explore': (chain, p) =>
+    `https://app.uniswap.org/explore/pools/${chain}/${p.address}`,
 };
 
 const EVENTS = {
@@ -70,29 +114,57 @@ const getPricesChunked = async (tokens, chain) => {
   return { pricesByAddress, pricesBySymbol };
 };
 
-const getPools = async (chain) => {
-  const config = chains[chain];
-  const dataPools = [];
-
-  const currentBlock = await sdk.api.util.getLatestBlock(chain);
-
+const getPoolsFromLogs = async (chain, config, toBlock) => {
   const poolCreatedLogs = await sdk.getEventLogs({
     chain,
     target: config.factory,
     eventAbi: EVENTS.PoolCreated,
     fromBlock: config.fromBlock,
-    toBlock: currentBlock.number,
+    toBlock,
   });
 
+  return poolCreatedLogs.map((log) => ({
+    token0: log.args.token0.toLowerCase(),
+    token1: log.args.token1.toLowerCase(),
+    address: log.args.pool.toLowerCase(),
+    fee: BigInt(log.args.fee),
+  }));
+};
+
+const getPoolsFromPairs = async (chain, config) => {
+  const pairs = await config.getPairs();
+  const { output } = await sdk.api.abi.multiCall({
+    abi: 'function getPool(address, address, uint24) view returns (address)',
+    calls: pairs.map(([tokenA, tokenB, fee]) => ({
+      target: config.factory,
+      params: [tokenA, tokenB, fee],
+    })),
+    chain,
+    permitFailure: true,
+  });
+
+  return output.flatMap(({ output: pool }, i) => {
+    if (!pool || BigInt(pool) === 0n) return [];
+    const [tokenA, tokenB, fee] = pairs[i];
+    const [token0, token1] =
+      tokenA < tokenB ? [tokenA, tokenB] : [tokenB, tokenA];
+    return [{ token0, token1, address: pool.toLowerCase(), fee: BigInt(fee) }];
+  });
+};
+
+const getPools = async (chain) => {
+  const config = chains[chain];
+
+  const currentBlock = await sdk.api.util.getLatestBlock(chain);
+
+  const discoveredPools = config.getPairs
+    ? await getPoolsFromPairs(chain, config)
+    : await getPoolsFromLogs(chain, config, currentBlock.number);
+
   const seenPools = new Set();
-  const pools = poolCreatedLogs
-    .map((log) => ({
-      token0: log.args.token0.toLowerCase(),
-      token1: log.args.token1.toLowerCase(),
-      address: log.args.pool.toLowerCase(),
-      fee: BigInt(log.args.fee),
-    }))
-    .filter((p) => !seenPools.has(p.address) && seenPools.add(p.address));
+  const pools = discoveredPools.filter(
+    (p) => !seenPools.has(p.address) && seenPools.add(p.address)
+  );
 
   const tokens = getUniqueAddresses(
     pools.map((p) => p.token0).concat(pools.map((p) => p.token1))
@@ -179,19 +251,38 @@ const getPools = async (chain) => {
     pricedPools.push({ ...pool, tvl });
   }
 
-  const blocksPerDay = (24 * 3600) / config.blockTime;
+  // with the fee switch on, the pool sends 1/feeProtocol of each swap fee to the protocol, so lps
+  // only earn the rest (same reading as the subgraph chains in index.js)
+  const { output: slot0s } = await sdk.api.abi.multiCall({
+    abi: 'function slot0() view returns (uint160 sqrtPriceX96, int24 tick, uint16 observationIndex, uint16 observationCardinality, uint16 observationCardinalityNext, uint8 feeProtocol, bool unlocked)',
+    calls: pricedPools.map((p) => ({ target: p.address })),
+    chain,
+    permitFailure: true,
+  });
+  const share = (n) => (n ? 1 / n : 0);
+  // a pool whose fee split cannot be read is skipped rather than guessed
+  const scoredPools = pricedPools.flatMap((p, i) => {
+    const slot0 = slot0s[i].output;
+    if (!slot0) return [];
+    const feeProtocol = Number(slot0.feeProtocol);
+    const lpFeeShare =
+      1 - Math.max(share(feeProtocol & 0xf), share(feeProtocol >> 4));
+    return [{ ...p, lpFeeShare }];
+  });
 
-  const scanPool = async (pool) => {
-    const swapLogs = await sdk.getEventLogs({
-      chain,
-      target: pool.address,
-      eventAbi: EVENTS.Swap,
-      fromBlock: currentBlock.number - blocksPerDay,
-      toBlock: currentBlock.number,
-    });
+  const fromBlock = config.blockTime
+    ? currentBlock.number - (24 * 3600) / config.blockTime
+    : (
+        await utils.getBlocksByTime([currentBlock.timestamp - 24 * 3600], chain)
+      )[0];
 
+  const toPool = (pool, swapLogs) => {
     const totals = sumSwapUsd(swapLogs, pool, tokenDecimals, prices);
-    const apr = totals.feeUsd.div(pool.tvl).times(100).times(365);
+    const apr = totals.feeUsd
+      .times(pool.lpFeeShare)
+      .div(pool.tvl)
+      .times(100)
+      .times(365);
 
     const poolMeta = `${Number(pool.fee) / 1e4}%`;
 
@@ -204,34 +295,56 @@ const getPools = async (chain) => {
       tvlUsd: pool.tvl.toNumber(),
       apyBase: utils.aprToApy(apr.toNumber()),
       underlyingTokens: [pool.token0, pool.token1],
-      url:
-        config.ui === 'oku'
-          ? `https://oku.trade/app/${chain}/liquidity/${pool.address}`
-          : `https://app.uniswap.org/#/add/${pool.token0}/${pool.token1}/${pool.fee}?chain=${chain}`,
+      url: POOL_URLS[config.ui](chain, pool),
       volumeUsd1d: totals.volumeUsd.toNumber(),
     };
   };
 
-  const scanQueue = [...pricedPools];
-  const runScanWorker = async () => {
-    while (scanQueue.length > 0) {
-      dataPools.push(await scanPool(scanQueue.shift()));
-    }
-  };
-  await Promise.all(
-    Array.from({ length: CONCURRENT_POOL_SCANS }, runScanWorker)
-  );
+  let logsByPool;
+  if (config.batchSwapLogs) {
+    logsByPool = scoredPools.length
+      ? await sdk.getEventLogs({
+          chain,
+          targets: scoredPools.map((p) => p.address),
+          eventAbi: EVENTS.Swap,
+          fromBlock,
+          toBlock: currentBlock.number,
+          flatten: false,
+        })
+      : [];
+  } else {
+    logsByPool = new Array(scoredPools.length);
+    let next = 0;
+    const runScanWorker = async () => {
+      while (next < scoredPools.length) {
+        const i = next++;
+        logsByPool[i] = await sdk.getEventLogs({
+          chain,
+          target: scoredPools[i].address,
+          eventAbi: EVENTS.Swap,
+          fromBlock,
+          toBlock: currentBlock.number,
+        });
+      }
+    };
+    await Promise.all(
+      Array.from({ length: CONCURRENT_POOL_SCANS }, runScanWorker)
+    );
+  }
 
-  return dataPools;
+  return scoredPools.map((pool, i) => toPool(pool, logsByPool[i]));
 };
 
+// the chains are independent, and one failing (RPC, token list) must not drop the others or the
+// subgraph pools
 const getOnchainPools = async () => {
-  const data = [];
-  for (const chain of Object.keys(chains)) {
-    console.log(chain);
-    data.push(await getPools(chain));
-  }
-  return data.flat();
+  const chainNames = Object.keys(chains);
+  const results = await Promise.allSettled(chainNames.map(getPools));
+  return results.flatMap((r, i) => {
+    if (r.status === 'fulfilled') return r.value;
+    console.log(`uniswap-v3 onchain ${chainNames[i]}:`, r.reason?.message);
+    return [];
+  });
 };
 
 module.exports = getOnchainPools;
