@@ -10,8 +10,8 @@ const { addMerklRewardApy } = require('../merkl/merkl-additional-reward');
 // tvl values each reserve at the coins.llama.fi price. when the pool's own price is far from those prices, the tvl
 // rests on a stale or manipulated price, or on liquidity nobody can trade against: polygon VOLLAR-USDT 1% on
 // 2026-11-23 held 211M VOLLAR and 5.5k USDT, priced at a stale $0.22 per VOLLAR (the pool said $0.0000025), so
-// it published $46.4m of tvl and a 9,907% apy. skip those pools.
-const MAX_PRICE_DEVIATION = 10;
+// it published $46.4m of tvl and a 9,907% apy. skip those pools, using the same 2x bound as uniswap-v4.
+const MAX_PRICE_DIVERGENCE = 2;
 const poolPriceMatchesPrices = (p) => {
   // one-sided pools are valued from the priced token only
   if (!p.price0 || !p.price1) return true;
@@ -19,7 +19,7 @@ const poolPriceMatchesPrices = (p) => {
   const decimalsShift = Number(p.token0.decimals) - Number(p.token1.decimals);
   const poolPrice = sqrtPrice ** 2 * 10 ** decimalsShift;
   const ratio = poolPrice / (p.price0 / p.price1);
-  return ratio <= MAX_PRICE_DEVIATION && ratio >= 1 / MAX_PRICE_DEVIATION;
+  return ratio <= MAX_PRICE_DIVERGENCE && ratio >= 1 / MAX_PRICE_DIVERGENCE;
 };
 
 const chains = {
