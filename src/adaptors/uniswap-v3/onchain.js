@@ -94,7 +94,9 @@ const sumSwapUsd = (swapLogs, pool, tokenDecimals, prices) => {
   );
 
   return {
-    feeUsd: toUsd(fees0, pool.token0).plus(toUsd(fees1, pool.token1)),
+    feeUsd: toUsd(fees0, pool.token0)
+      .times(pool.lpShare0)
+      .plus(toUsd(fees1, pool.token1).times(pool.lpShare1)),
     volumeUsd: toUsd(sumValues(amounts0), pool.token0).plus(
       toUsd(sumValues(amounts1), pool.token1)
     ),
@@ -252,11 +254,13 @@ const getPools = async (chain) => {
   }
 
   // with the fee switch on, the pool sends 1/feeProtocol of each swap fee to the protocol, so lps
-  // only earn the rest (same reading as the subgraph chains in index.js)
+  // only earn the rest. token0's fees use the low nibble and token1's the high one; read at the
+  // block the swap logs end at
   const { output: slot0s } = await sdk.api.abi.multiCall({
     abi: 'function slot0() view returns (uint160 sqrtPriceX96, int24 tick, uint16 observationIndex, uint16 observationCardinality, uint16 observationCardinalityNext, uint8 feeProtocol, bool unlocked)',
     calls: pricedPools.map((p) => ({ target: p.address })),
     chain,
+    block: currentBlock.number,
     permitFailure: true,
   });
   const share = (n) => (n ? 1 / n : 0);
@@ -265,9 +269,13 @@ const getPools = async (chain) => {
     const slot0 = slot0s[i].output;
     if (!slot0) return [];
     const feeProtocol = Number(slot0.feeProtocol);
-    const lpFeeShare =
-      1 - Math.max(share(feeProtocol & 0xf), share(feeProtocol >> 4));
-    return [{ ...p, lpFeeShare }];
+    return [
+      {
+        ...p,
+        lpShare0: 1 - share(feeProtocol & 0xf),
+        lpShare1: 1 - share(feeProtocol >> 4),
+      },
+    ];
   });
 
   const fromBlock = config.blockTime
@@ -278,11 +286,7 @@ const getPools = async (chain) => {
 
   const toPool = (pool, swapLogs) => {
     const totals = sumSwapUsd(swapLogs, pool, tokenDecimals, prices);
-    const apr = totals.feeUsd
-      .times(pool.lpFeeShare)
-      .div(pool.tvl)
-      .times(100)
-      .times(365);
+    const apr = totals.feeUsd.div(pool.tvl).times(100).times(365);
 
     const poolMeta = `${Number(pool.fee) / 1e4}%`;
 
