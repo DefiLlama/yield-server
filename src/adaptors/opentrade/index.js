@@ -136,6 +136,8 @@ const chainPools = async (chain) => {
         tvlUsd: (Number(totalAssets[i]) / 10 ** Number(assetDecimals[i])) * price,
         apyBase,
         apyBase7d: simpleApy(rateNow[i], rate7d[i], 7) ?? undefined,
+        // assets one share redeems for, in the asset's own units
+        pricePerShare: Number(rateNow[i]) / 10 ** Number(assetDecimals[i]),
         underlyingTokens: [asset],
         url: 'https://www.opentrade.io',
       };
