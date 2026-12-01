@@ -48,9 +48,10 @@ const convertToAssetsAbi =
 // 30 days for apyBase: some pools mark their share price down for a few days
 // (xSOLY on Ethereum reads negative over 7 days while its 30-day rate is ~5%),
 // so the short window alone would misstate them.
-const simpleApy = (now, prior, days) =>
+// Interest compounds daily into principal, so the window is compounded.
+const compoundedApy = (now, prior, days) =>
   now && prior && Number(prior) > 0
-    ? (Number(now) / Number(prior) - 1) * (365 / days) * 100
+    ? ((Number(now) / Number(prior)) ** (365 / days) - 1) * 100
     : null;
 
 const discoverPools = async (chain) => {
@@ -103,12 +104,16 @@ const chainPools = async (chain) => {
     target,
     params: [(10n ** BigInt(decimals[i] ?? 0)).toString()],
   }));
-  const [rateNow, rate7d, rate30d, assetDecimals] = await Promise.all([
+  const [rateNow, rate7d, rate30d, assetDecimals, assetSymbols] = await Promise.all([
     mc(convertToAssetsAbi, oneShare),
     block7d ? mc(convertToAssetsAbi, oneShare, block7d) : pools.map(() => null),
     mc(convertToAssetsAbi, oneShare, block30d),
     mc(
       'erc20:decimals',
+      assets.map((target) => ({ target }))
+    ),
+    mc(
+      'erc20:symbol',
       assets.map((target) => ({ target }))
     ),
   ]);
@@ -122,20 +127,27 @@ const chainPools = async (chain) => {
     .map((pool, i) => {
       const asset = assets[i];
       const price = prices[asset?.toLowerCase()];
-      if (!asset || !price || !totalAssets[i] || assetDecimals[i] == null)
+      if (
+        !asset ||
+        !price ||
+        !totalAssets[i] ||
+        assetDecimals[i] == null ||
+        !assetSymbols[i]
+      )
         return null;
 
-      const apyBase = simpleApy(rateNow[i], rate30d[i], 30);
+      const apyBase = compoundedApy(rateNow[i], rate30d[i], 30);
       if (apyBase === null) return null; // younger than 30 days
 
       return {
         pool: `${pool}-${chain}`.toLowerCase(),
         chain: utils.formatChain(chain),
         project,
-        symbol: symbols[i],
+        symbol: assetSymbols[i],
+        poolMeta: symbols[i],
         tvlUsd: (Number(totalAssets[i]) / 10 ** Number(assetDecimals[i])) * price,
         apyBase,
-        apyBase7d: simpleApy(rateNow[i], rate7d[i], 7) ?? undefined,
+        apyBase7d: compoundedApy(rateNow[i], rate7d[i], 7) ?? undefined,
         // assets one share redeems for, in the asset's own units
         pricePerShare: Number(rateNow[i]) / 10 ** Number(assetDecimals[i]),
         underlyingTokens: [asset],
