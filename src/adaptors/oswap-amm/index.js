@@ -28,14 +28,21 @@ function getUnderlyingTokensFromSymbol(symbol) {
   return tokens.length > 0 ? tokens : undefined;
 }
 
+const getRewardFeed = (url) =>
+  utils.getData(url).catch((e) => {
+    console.error(`oswap-amm: ${url} unavailable: ${e.message}`);
+    return {};
+  });
+
 const poolsFunction = async () => {
   const poolsData = await utils.getData(`${OSWAP_STATS_ENDPOINT}/yield`);
 
-  const apyRewards = await utils.getData(
+  const apyRewards = await getRewardFeed(
     `${LIQUIDITY_PROVIDER_ENDPOINT}/mining-apy`
   );
 
-  const farmingPoolsAPY = await utils.getData(`${OSWAP_TOKEN_ENDPOINT}/lp_apy`)?.then((data) => data?.data);
+  const farmingPoolsAPY =
+    (await getRewardFeed(`${OSWAP_TOKEN_ENDPOINT}/lp_apy`)).data || [];
 
   return poolsData
     .map(({ address, pool, apyBase, ...rest }) => {
