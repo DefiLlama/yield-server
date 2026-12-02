@@ -4,6 +4,7 @@ const { getUniqueAddresses } = require('@defillama/sdk/build/generalUtil');
 const BigNumber = require('bignumber.js');
 
 const FEE_TIERS = [100, 500, 3000, 10000];
+const MAX_PRICE_DIVERGENCE = 2;
 
 // Robinhood's own list of its stock tokens (the data behind docs.robinhood.com/chain/contracts).
 // It only names which tokens to look up; every amount below is read on-chain.
@@ -264,10 +265,22 @@ const getPools = async (chain) => {
     permitFailure: true,
   });
   const share = (n) => (n ? 1 / n : 0);
-  // a pool whose fee split cannot be read is skipped rather than guessed
+  // a pool whose fee split cannot be read is skipped rather than guessed. so is a pool whose own
+  // price is far from the coins.llama.fi prices its tvl is valued at (a drained pool, or a token
+  // priced wrong), with the same 2x bound as index.js and uniswap-v4
   const scoredPools = pricedPools.flatMap((p, i) => {
     const slot0 = slot0s[i].output;
     if (!slot0) return [];
+    const sqrtPrice = Number(slot0.sqrtPriceX96) / 2 ** 96;
+    const poolPrice =
+      sqrtPrice ** 2 *
+      10 ** (tokenDecimals[p.token0] - tokenDecimals[p.token1]);
+    const ratio =
+      poolPrice /
+      (prices.pricesByAddress[p.token0] / prices.pricesByAddress[p.token1]);
+    if (!(ratio <= MAX_PRICE_DIVERGENCE && ratio >= 1 / MAX_PRICE_DIVERGENCE)) {
+      return [];
+    }
     const feeProtocol = Number(slot0.feeProtocol);
     return [
       {
