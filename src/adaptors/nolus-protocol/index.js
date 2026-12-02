@@ -34,10 +34,14 @@ const queryContract = async function (contract, data) {
  * Returns array of protocol objects with lpp, oracle, symbol, and protocolName
  */
 const fetchActiveProtocols = async () => {
-  const protocolsData = await utils.getData(
-    `${etlAddress}/api/protocols/active`
+  const protocols = await utils.getData(
+    `${etlAddress}/api/v2/protocols?active=true`
   );
-  const protocols = protocolsData?.protocols || [];
+  if (!Array.isArray(protocols)) {
+    throw new Error(
+      'Nolus ETL /api/v2/protocols?active=true did not return an array'
+    );
+  }
 
   const symbolMeta = {
     USDC_NOBLE: { symbol: 'USDC', meta: 'Noble' },
@@ -50,11 +54,11 @@ const fetchActiveProtocols = async () => {
   return protocols
     .filter((p) => p.contracts?.lpp && p.contracts?.oracle)
     .map((p) => {
-      const override = symbolMeta[p.lpn_symbol];
+      const override = symbolMeta[p.lpn];
       return {
         lpp: p.contracts.lpp,
         oracle: p.contracts.oracle,
-        symbol: override ? override.symbol : p.lpn_symbol,
+        symbol: override ? override.symbol : p.lpn,
         protocolName: p.name,
         meta: override ? override.meta : '',
       };
@@ -74,9 +78,12 @@ const getApy = async () => {
   const contracts = await fetchActiveProtocols();
 
   // Fetch all pool data in a single request
-  const poolsData = await utils.getData(`${etlAddress}/api/pools`);
+  const pools = await utils.getData(`${etlAddress}/api/v2/pools`);
+  if (!Array.isArray(pools)) {
+    throw new Error('Nolus ETL /api/v2/pools did not return an array');
+  }
   const poolsMap = {};
-  for (const pool of poolsData?.protocols || []) {
+  for (const pool of pools) {
     poolsMap[pool.protocol] = pool;
   }
 
