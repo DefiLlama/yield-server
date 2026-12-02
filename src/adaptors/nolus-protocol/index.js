@@ -35,9 +35,9 @@ const queryContract = async function (contract, data) {
  */
 const fetchActiveProtocols = async () => {
   const protocolsData = await utils.getData(
-    `${etlAddress}/api/protocols/active`
+    `${etlAddress}/api/v2/protocols?active=true`
   );
-  const protocols = protocolsData?.protocols || [];
+  const protocols = Array.isArray(protocolsData) ? protocolsData : [];
 
   const symbolMeta = {
     USDC_NOBLE: { symbol: 'USDC', meta: 'Noble' },
@@ -50,11 +50,11 @@ const fetchActiveProtocols = async () => {
   return protocols
     .filter((p) => p.contracts?.lpp && p.contracts?.oracle)
     .map((p) => {
-      const override = symbolMeta[p.lpn_symbol];
+      const override = symbolMeta[p.lpn];
       return {
         lpp: p.contracts.lpp,
         oracle: p.contracts.oracle,
-        symbol: override ? override.symbol : p.lpn_symbol,
+        symbol: override ? override.symbol : p.lpn,
         protocolName: p.name,
         meta: override ? override.meta : '',
       };
@@ -74,9 +74,9 @@ const getApy = async () => {
   const contracts = await fetchActiveProtocols();
 
   // Fetch all pool data in a single request
-  const poolsData = await utils.getData(`${etlAddress}/api/pools`);
+  const poolsData = await utils.getData(`${etlAddress}/api/v2/pools`);
   const poolsMap = {};
-  for (const pool of poolsData?.protocols || []) {
+  for (const pool of Array.isArray(poolsData) ? poolsData : []) {
     poolsMap[pool.protocol] = pool;
   }
 
