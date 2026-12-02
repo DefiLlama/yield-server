@@ -728,6 +728,39 @@ async function getVaultEffectiveApy({
   }).catch(() => apy);
 }
 
+// StableERC4626ForCustomize pools forward deposits to `thirdPool()`, which can be
+// an EOA or Safe rather than a token contract. Such pools report the custodied
+// amount in totalAssets but hold nothing on-chain, so they are skipped.
+async function getOffchainCustodyPools(chain, poolAddresses) {
+  const candidates = [
+    ...new Set(poolAddresses.filter((p) => p && p !== NULL_ADDRESS)),
+  ];
+  if (!candidates.length) return new Set();
+
+  const thirdPools = await sdk.api.abi.multiCall({
+    chain,
+    calls: candidates.map((target) => ({ target })),
+    abi: 'address:thirdPool',
+    permitFailure: true,
+  });
+  const withThirdPool = thirdPools.output
+    .map((r, i) => ({ pool: candidates[i], thirdPool: r.output }))
+    .filter((r) => r.thirdPool && r.thirdPool !== NULL_ADDRESS);
+  if (!withThirdPool.length) return new Set();
+
+  const supplies = await sdk.api.abi.multiCall({
+    chain,
+    calls: withThirdPool.map((r) => ({ target: r.thirdPool })),
+    abi: 'erc20:totalSupply',
+    permitFailure: true,
+  });
+  return new Set(
+    withThirdPool
+      .filter((_, i) => supplies.output[i].output === null)
+      .map((r) => r.pool)
+  );
+}
+
 async function getVaultsV2({ alias, chain, chainId, number, opportunities }) {
   const vaults = [];
 
@@ -781,9 +814,18 @@ async function getVaultsV2({ alias, chain, chainId, number, opportunities }) {
     ),
   ]);
 
+  const offchainPools = await getOffchainCustodyPools(
+    chain,
+    pools.output.map((p) => p.output)
+  );
+
   for (let i = 0; i < addresses.length; i++) {
     const address = addresses[i];
     const assetAddress = assets.output[i].output;
+
+    // Assets forwarded to an off-chain custodian are not verifiable on-chain;
+    // the TVL adapter (projects/term-structure) excludes them the same way.
+    if (offchainPools.has(pools.output[i].output)) continue;
 
     let apy = new BigNumber(apys.output[i].output)
       .div(new BigNumber(10).pow(8))
