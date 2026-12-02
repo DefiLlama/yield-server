@@ -9,6 +9,7 @@ const VBNB = '0xA07c5b74C9B40447a954e1466938b865b6BBea36';
 const WBNB = '0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c';
 const BETH = '0x250632378e573c6be1ac2f97fcdf00515d0aa91b';
 const XVS = '0xcf6bb5389c92bdda8a3747ddb454cb7a64626c63';
+const RATE_MANTISSA = 1e18;
 
 const poolInfo = async (chain) => {
   const getAllMarkets = await sdk.api.abi.call({
@@ -216,10 +217,9 @@ const getApy = async () => {
       ) /
         pool.underlyingTokenDecimals) *
       pool.price;
-    const apyBase = calculateApy(
-      pool.supplyRatePerBlock,
-      pool.underlyingTokenDecimals
-    );
+    // supply/borrow rates are 1e18 mantissas regardless of the underlying's
+    // decimals (DOGE has 8, TRX 6)
+    const apyBase = calculateApy(pool.supplyRatePerBlock, RATE_MANTISSA);
     const apyReward = calculateApy(
       pool.venusSupplySpeeds,
       1e18, // XVS decimals
@@ -227,10 +227,7 @@ const getApy = async () => {
       totalSupplyUsd
     );
 
-    const apyBaseBorrow = calculateApy(
-      pool.borrowRatePerBlock,
-      pool.underlyingTokenDecimals
-    );
+    const apyBaseBorrow = calculateApy(pool.borrowRatePerBlock, RATE_MANTISSA);
     const apyRewardBorrow = calculateApy(
       pool.venusBorrowSpeeds,
       1e18, // XVS decimals
