@@ -209,6 +209,7 @@ const getSuiLendingApy = async () => {
           underlyingTokens: [market.coinType],
           chain: utils.formatChain('sui'),
           apyBase: Number(apyBase.toFixed(2)),
+          url: `https://fluid.io/sui/lending/${price.symbol.toLowerCase()}`,
         };
       })
       .filter((i) => i && utils.keepFinite(i));
