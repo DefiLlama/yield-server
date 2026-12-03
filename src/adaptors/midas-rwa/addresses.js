@@ -330,6 +330,16 @@ const contractAddresses = {
       denomination: 'BTC',
       url: 'https://midas.app/mhyperbtc',
     },
+    mROX: {
+      address: getAddress('0x6CF55183eA297ba200Cf88419Bba156EBA2Ed206'),
+      dataFeed: getAddress('0x4F34cAECf0cAa9D57534980a35Fc7DD22dE55fa3'),
+      url: 'https://midas.app/mrox',
+    },
+    mGLO: {
+      address: getAddress('0x785175a1Ae5A8bcD3230e01178Ba375F5F2125fE'),
+      aggregator: getAddress('0x49E7fD970f711419DB03aAfe98EaFc97EBD14CFD'),
+      url: 'https://midas.app/mglo',
+    }
   },
   plasma: {
     mHYPER: {
