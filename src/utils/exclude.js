@@ -551,6 +551,17 @@ const excludedProtocols = [
   { id: '7674', slug: 'travessia-credit' },
   { id: '7029', slug: 'kuru-clob' }, // vaults ~empty since 2026-11-17 ($657 + $655 + $0, zero volume), every row below the tvl floor
   { id: '1881', slug: 'toros' }, // yield vaults deprecated on toros.finance (2026-11-27); live products are leveraged tokens with $482 tvl, below the 1k tvl floor
+  { id: '8336', slug: 'elara-finance' }, // single sElUSD pool at $919 (2026-12-01), below the 1k tvl floor
+  { id: '8191', slug: 'basalt-vault' }, // vault down to $57 (2026-12-01), below the 1k tvl floor
+  { id: '9315', slug: 'exceed-finance-exbtc' }, // single exBTC pool at $507 (2026-12-02), below the 1k tvl floor
+  { id: '8535', slug: 'native-core-clob' }, // earn fee distributions stopped 2026-11-11, api reports projected_fee_apy 0 on every asset
+  { id: '7039', slug: 'iaero-protocol' }, // feed headline frozen since 2026-11-11: staked iAERO fell 4.72M -> 27k, measured apy fails the feed's own 500% guard
+  { id: '3530', slug: 'bmx-classic-perps' }, // fee distributors at 0 since 2026-06-09, BMX unpriced after the BWLK rebrand
+  { id: '5491', slug: 'balancer-v3' }, // BIP-928 winddown: pools withdrawal-only since 2026-10-30, api-v3.balancer.fi offline since 2026-11-30
+  { id: '7205', slug: 'permapod' }, // exploited 2026-11-30, all markets disabled on-chain, tvl $1.4m -> $791
+  { id: '6098', slug: 'mosaic-amm' }, // mosaic.ag and its stats api return 404 (2026-12-02), protocol tvl $1.5k
+  { id: '7825', slug: 'gremlix' }, // grid-trading vault down 12.8% over 30d, 1d annualisation swings between negative and 18,547%
+  { id: '6507', slug: 'sprinter' }, // subgraph deleted, no profit deposited in 60d (share price flat)
 ];
 
 const excludeAdaptors = excludedProtocols.map((protocol) => protocol.slug);
