@@ -24,7 +24,7 @@ const poolsQuery = gql`
       token1 { id symbol decimals }
       feeTier
       totalValueLockedUSD
-      poolDayData(first: 7, orderBy: date, orderDirection: desc) {
+      poolDayData(first: 9, orderBy: date, orderDirection: desc) {
         date
         volumeUSD
         feesUSD
@@ -71,28 +71,38 @@ const getLpFeeShares = async (poolIds) => {
   });
 };
 
+const dayStart = () => Math.floor(Date.now() / 1000 / 86400) * 86400;
+
 async function apy() {
+  const today = dayStart();
   const pools = await fetchAllPools();
 
   let formatted = pools
     .map((p) => {
       const days = p.poolDayData || [];
-      const day = days[0];
-      const tvlUsd = Number(day?.tvlUSD) || Number(p.totalValueLockedUSD);
+      const tvlUsd = Number(days[0]?.tvlUSD) || Number(p.totalValueLockedUSD);
       if (!Number.isFinite(tvlUsd) || tvlUsd < MIN_TVL_USD) return null;
 
-      // No fees data point → leave apyBase NaN so utils.keepFinite drops it
-      // (unless Merkl rewards make it finite).
-      const feesUsd = Number(day?.feesUSD);
-      const apyBase = Number.isFinite(feesUsd)
-        ? (feesUsd * 365) / tvlUsd * 100
-        : NaN;
+      // the newest poolDayData bucket is the current UTC day so far, so
+      // annualizing it reads near zero after midnight: use the last 7
+      // completed days instead. A missing day had no swaps, so it counts as 0
+      const byDate = new Map();
+      for (const d of days) {
+        const date = Number(d.date);
+        if (Number.isFinite(date) && date < today) byDate.set(date, d);
+      }
+      const completedDays = Array.from({ length: 7 }, (_, i) => {
+        const d = byDate.get(today - 86400 * (i + 1));
+        return {
+          fees: Number(d?.feesUSD) || 0,
+          volume: Number(d?.volumeUSD) || 0,
+        };
+      });
 
-      const fees7d = days.reduce((s, d) => s + (Number(d.feesUSD) || 0), 0);
-      const volume7d = days.reduce((s, d) => s + (Number(d.volumeUSD) || 0), 0);
-      const apyBase7d = days.length
-        ? ((fees7d / days.length) * 365) / tvlUsd * 100
-        : NaN;
+      const apyBase = (completedDays[0].fees * 365) / tvlUsd * 100;
+      const fees7d = completedDays.reduce((s, d) => s + d.fees, 0);
+      const volume7d = completedDays.reduce((s, d) => s + d.volume, 0);
+      const apyBase7d = ((fees7d / 7) * 365) / tvlUsd * 100;
 
       const feePercent = Number(p.feeTier) / 10000;
       const token0 = p.token0.id;
@@ -109,7 +119,7 @@ async function apy() {
         underlyingTokens: [token0, token1],
         poolMeta: `${feePercent}%`,
         url: `https://app.hyperswap.exchange/liquidity/add/v3?tokenA=${token0}&tokenB=${token1}&fee=${p.feeTier}`,
-        volumeUsd1d: Number(day?.volumeUSD) || 0,
+        volumeUsd1d: completedDays[0].volume,
         volumeUsd7d: volume7d,
       };
     })
