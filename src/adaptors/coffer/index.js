@@ -66,11 +66,12 @@ function feeApy(fees, tvl, days) {
 }
 
 async function historicalPools(pools, timestamp) {
-  const timeMs = Number(timestamp) * 1000;
-  if (!Number.isFinite(timeMs) || timeMs <= 0 || timeMs > Date.now())
+  const end = Number(timestamp) * 1000;
+  if (!Number.isFinite(end) || end <= 0 || end > Date.now())
     throw new Error('Expected a historical Unix timestamp in seconds');
 
-  const end = Math.floor(timeMs / BUCKET) * BUCKET;
+  // The archive labels observations at 10-minute intervals without a Solana slot.
+  if (end % BUCKET !== 0) return [];
   const window = Date.now() - end < 22 * DAY ? '30d' : 'all';
   // Coffer's public indexer permits 100 requests per minute.
   const limiter = new RateLimiter({ tokensPerInterval: 1, interval: 650 });
@@ -79,7 +80,7 @@ async function historicalPools(pools, timestamp) {
     const data = await getData(
       `${API}/stats/${metric}?pool=${address}&window=${window}`
     );
-    return data.points.filter(({ t }) => t >= end - 7 * DAY && t < end);
+    return data.points;
   }
 
   // Global rollups exist even in quiet buckets. Missing rollups make a
@@ -95,7 +96,7 @@ async function historicalPools(pools, timestamp) {
 
   function sum(rows, days) {
     return rows.reduce(
-      (acc, p) => (p.t >= end - days * DAY ? acc + p.v : acc),
+      (acc, p) => (p.t >= end - days * DAY && p.t < end ? acc + p.v : acc),
       0
     );
   }
@@ -103,11 +104,9 @@ async function historicalPools(pools, timestamp) {
   const out = [];
   for (const pool of pools) {
     const address = pool.poolAddress;
-    // Per-pool rows are sparse. Use only a recorded closing bucket;
-    // carrying a previous TVL forward would revive drained legacy pools.
-    const tvl = (await points('tvl', address)).find(
-      (p) => p.t === end - BUCKET
-    )?.v;
+    // TVL is a sampled level at the indexer's label. A previous bucket can
+    // still show funds that were withdrawn before the requested timestamp.
+    const tvl = (await points('tvl', address)).find((p) => p.t === end)?.v;
     if (!(tvl > 0) || !Number.isFinite(tvl)) continue;
     const fees = await points('fees_lp', address);
     const volumes = await points('volume', address);
