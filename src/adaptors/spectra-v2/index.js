@@ -126,7 +126,7 @@ const fixedRateApy = (p) => {
     project: 'spectra-v2',
     symbol: `${p.pt.ibt.symbol}`,
     tvlUsd: p.liquidity?.usd,
-    apyBase: p.pt.ibt.apr?.total,
+    apyBase: p.ptApy,
     underlyingTokens: [p.pt.underlying.address],
     poolMeta: `For PT on ${p.pt.ibt.protocol}  | Maturity ${formatMaturity(
       p.pt.maturity
