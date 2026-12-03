@@ -2,7 +2,11 @@ const utils = require('../utils');
 
 const OSWAP_STATS_ENDPOINT = 'https://v2-stats.oswap.io/api/v1';
 const LIQUIDITY_PROVIDER_ENDPOINT = 'https://liquidity.obyte.org';
-const OSWAP_TOKEN_ENDPOINT = 'https://token.oswap.io/api'; //@see https://token.oswap.io/farming/all
+const OBYTE_HUB_ENDPOINT = 'https://obyte.org/api';
+const OSWAP_TOKEN_AA = 'OSWAP2243TPPVDCKVKNWDXEHS4YMSEGY'; //@see https://token.oswap.io/farming/all
+const OSWAP_TOKEN_ASSET = 'sjQqIb3eWczrFXcVqhqETeuxmss+G1SO/OSjxNRBPtc=';
+const OSWAP_TOKEN_DECIMALS = 9;
+const OSWAP_TOKEN_YEAR_DAYS = 360;
 
 const COMMON_DATA = { chain: 'Obyte', project: 'oswap-amm' };
 
@@ -34,6 +38,54 @@ const getRewardFeed = (url) =>
     return {};
   });
 
+const hub = async (method, body) =>
+  (await utils.getData(`${OBYTE_HUB_ENDPOINT}/${method}`, body)).data;
+
+const getStateVars = (address, var_prefix) =>
+  hub('get_aa_state_vars', { address, var_prefix });
+
+const getOswapTokenValue = async (getter) =>
+  (await hub('execute_getter', { address: OSWAP_TOKEN_AA, getter })).result;
+
+const getFarmingAprs = async (tvlUsdByPool) => {
+  const [{ state }, vars, priceInGbyte, inflationRate, stakersShare, prices] =
+    await Promise.all([
+      getStateVars(OSWAP_TOKEN_AA, 'state'),
+      getStateVars(OSWAP_TOKEN_AA, 'pool_'),
+      getOswapTokenValue('get_price'),
+      getOswapTokenValue('get_inflation_rate'),
+      getOswapTokenValue('get_stakers_share'),
+      utils.getPriceApiData('/prices/current/coingecko:byteball'),
+    ]);
+
+  const lpEmissionsUsdPerYear =
+    (state.supply / 10 ** OSWAP_TOKEN_DECIMALS) *
+    inflationRate *
+    (365 / OSWAP_TOKEN_YEAR_DAYS) *
+    (1 - stakersShare) *
+    priceInGbyte *
+    prices.coins['coingecko:byteball'].price;
+
+  const aprs = {};
+  for (const [key, farm] of Object.entries(vars)) {
+    const asset = key.slice('pool_'.length);
+    const votes = vars[`pool_vps_${farm.group_key}`]?.[farm.asset_key];
+    const staked = vars[`pool_asset_balance_${farm.asset_key}`];
+    if (asset.includes('_') || farm.blacklisted || !votes || !staked) continue;
+
+    const { joint } = await hub('get_joint', { unit: asset });
+    const pool = joint.unit.authors[0].address;
+    const { lp_shares } = await getStateVars(pool, 'lp_shares');
+    const stakedUsd = (tvlUsdByPool[pool] * staked) / lp_shares.issued;
+    if (!(stakedUsd > 0)) continue;
+
+    aprs[pool] =
+      ((lpEmissionsUsdPerYear * votes) / state.total_normalized_vp / stakedUsd) *
+      100;
+  }
+  return aprs;
+};
+
 const poolsFunction = async () => {
   const poolsData = await utils.getData(`${OSWAP_STATS_ENDPOINT}/yield`);
 
@@ -41,23 +93,24 @@ const poolsFunction = async () => {
     `${LIQUIDITY_PROVIDER_ENDPOINT}/mining-apy`
   );
 
-  const farmingPoolsAPY =
-    (await getRewardFeed(`${OSWAP_TOKEN_ENDPOINT}/lp_apy`)).data || [];
+  const farmingAprs = await getFarmingAprs(
+    Object.fromEntries(poolsData.map((p) => [p.address, p.tvlUsd]))
+  ).catch((e) => {
+    console.error(`oswap-amm: farming rewards unavailable: ${e.message}`);
+    return {};
+  });
 
   return poolsData
     .map(({ address, pool, apyBase, ...rest }) => {
-      const farmingAPY = +(farmingPoolsAPY.find((pool) => address === pool.address)?.apy || 0);
-      let apyReward = apyRewards[address] || null;
-
-      if (!apyReward || farmingAPY && (farmingAPY > apyReward)) {
-        apyReward = farmingAPY;
-      }
+      const miningApy = apyRewards[address] || 0;
+      const farmingApr = farmingAprs[address] || 0;
+      const isFarmed = farmingApr > miningApy;
 
       return ({
         url: `https://oswap.io/#/swap/${address}`,
-        apyReward,
+        apyReward: isFarmed ? farmingApr : miningApy,
         apyBase,
-        rewardTokens: ['GBYTE'],
+        rewardTokens: [isFarmed ? OSWAP_TOKEN_ASSET : 'GBYTE'],
         underlyingTokens: getUnderlyingTokensFromSymbol(rest.symbol || ''),
         pool: `${address}-obyte`.toLowerCase(),
         ...rest,
