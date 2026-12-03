@@ -337,7 +337,7 @@ const contractAddresses = {
     },
     mGLO: {
       address: getAddress('0x785175a1Ae5A8bcD3230e01178Ba375F5F2125fE'),
-      dataFeed: getAddress('0x49E7fD970f711419DB03aAfe98EaFc97EBD14CFD'),
+      aggregator: getAddress('0x49E7fD970f711419DB03aAfe98EaFc97EBD14CFD'),
       url: 'https://midas.app/mglo',
     }
   },
