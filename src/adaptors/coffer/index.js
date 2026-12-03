@@ -1,47 +1,140 @@
-// Cube DEX yield adapter. Lists every enabled Cube pool with its current
-// TVL, fee-derived APY (24h and 7d), volume, and underlying token mints.
-//
-// Data source: https://api.coffer.so/api/defillama/yields — a small open
-// REST endpoint that reads the Cube backend's on-chain swap-event
-// indexer (the same indexer that drives the volume/fee adapters in
-// dimension-adapters).
+const { RateLimiter } = require('limiter');
+const { getData, keepFinite } = require('../utils');
 
-const utils = require('../utils');
+const API = 'https://api.coffer.so/api';
+const BUCKET = 10 * 60 * 1000;
+const DAY = 24 * 60 * 60 * 1000;
 
-// Cube rebranded to Coffer; keep existing pool IDs and the adapter slug.
-const API_URL = 'https://api.coffer.so/api/defillama/yields';
-
-const apy = async () => {
-  const res = await fetch(API_URL);
-  if (!res.ok) {
-    throw new Error(`Cube yields API returned HTTP ${res.status}`);
+async function getPools() {
+  const pools = new Map();
+  for (let offset = 0; ; ) {
+    const { data, hasMore } = await getData(
+      `${API}/pools?limit=100&offset=${offset}`
+    );
+    if (!Array.isArray(data) || (hasMore && !data.length))
+      throw new Error('Invalid Coffer pool page');
+    for (const pool of data) pools.set(pool.poolAddress, pool);
+    if (!hasMore) return [...pools.values()];
+    offset += data.length;
   }
-  const data = await res.json();
-  if (!data || !Array.isArray(data.pools)) {
-    throw new Error(`Cube yields API returned invalid response: ${JSON.stringify(data).slice(0, 200)}`);
-  }
+}
 
-  const mapped = data.pools.map((p) => ({
-    pool: p.pool,
+function poolFields(pool) {
+  // The pool account is the existing yield-server key. The transferable
+  // receipt token is a different Solana account, the BPT mint.
+  const tokens = pool.tokens;
+  return {
+    pool: pool.poolAddress,
     chain: 'Solana',
     project: 'coffer',
-    symbol: p.symbol,
-    tvlUsd: p.tvlUsd,
-    apyBase: p.apyBase,
-    apyBase7d: p.apyBase7d,
-    underlyingTokens: Array.isArray(p.underlyingTokens) ? p.underlyingTokens : [],
-    volumeUsd1d: p.volumeUsd1d,
-    volumeUsd7d: p.volumeUsd7d,
-    poolMeta: p.poolMeta,
-    url: p.url,
-    token: null, // Solana mints aren't 0x… so we opt out of the EVM fallback regex
-  }));
+    symbol: tokens.map((t) => t.ticker || '?').join('-'),
+    token: pool.bptMint,
+    underlyingTokens: tokens.map((t) => t.mintAddress),
+    poolMeta: pool.poolName,
+    url: `https://app.coffer.so/pool/${pool.poolAddress}`,
+  };
+}
 
-  return mapped.filter((p) => utils.keepFinite(p));
-};
+async function livePools(pools) {
+  const yields = await getData(`${API}/defillama/yields`);
+  const byAddress = new Map(yields.pools.map((row) => [row.pool, row]));
+  // The indexer freezes the last TVL and APY while a pool is disabled.
+  return pools
+    .filter(
+      (p) => p.poolEnabled && Number(p.bptTotalSupply) > 0 && p.tvlUsd > 0
+    )
+    .map((pool) => {
+      const row = byAddress.get(pool.poolAddress);
+      return {
+        ...poolFields(pool),
+        // The indexer values actual reserves plus the v6.1 LP surge bucket.
+        // Virtual reserves, protocol fees and creator fees are excluded.
+        tvlUsd: pool.tvlUsd,
+        apyBase: pool.apy24h,
+        apyBase7d: pool.apy7d,
+        volumeUsd1d: pool.volume24h,
+        ...(row && { volumeUsd7d: row.volumeUsd7d }),
+      };
+    })
+    .filter(keepFinite);
+}
+
+function feeApy(fees, tvl, days) {
+  // Same daily compounding, dust floor and cap as Coffer's live fee APY.
+  if (tvl < 10) return 0;
+  return Math.min(1e6, 100 * Math.expm1(365 * Math.log1p(fees / tvl / days)));
+}
+
+async function historicalPools(pools, timestamp) {
+  const timeMs = Number(timestamp) * 1000;
+  if (!Number.isFinite(timeMs) || timeMs <= 0 || timeMs > Date.now())
+    throw new Error('Expected a historical Unix timestamp in seconds');
+
+  const end = Math.floor(timeMs / BUCKET) * BUCKET;
+  const window = Date.now() - end < 22 * DAY ? '30d' : 'all';
+  // Coffer's public indexer permits 100 requests per minute.
+  const limiter = new RateLimiter({ tokensPerInterval: 1, interval: 650 });
+  async function points(metric, address) {
+    await limiter.removeTokens(1);
+    const data = await getData(
+      `${API}/stats/${metric}?pool=${address}&window=${window}`
+    );
+    return data.points.filter(({ t }) => t >= end - 7 * DAY && t < end);
+  }
+
+  // Global rollups exist even in quiet buckets. Missing rollups make a
+  // trailing fee/volume window incomplete, so do not report that window.
+  const covered = new Set((await points('volume', 'all')).map((p) => p.t));
+  function hasCoverage(days) {
+    for (let t = end - days * DAY; t < end; t += BUCKET)
+      if (!covered.has(t)) return false;
+    return true;
+  }
+  if (!hasCoverage(1)) return [];
+  const hasWeek = hasCoverage(7);
+
+  function sum(rows, days) {
+    return rows.reduce(
+      (acc, p) => (p.t >= end - days * DAY ? acc + p.v : acc),
+      0
+    );
+  }
+
+  const out = [];
+  for (const pool of pools) {
+    const address = pool.poolAddress;
+    // Per-pool rows are sparse. Use only a recorded closing bucket;
+    // carrying a previous TVL forward would revive drained legacy pools.
+    const tvl = (await points('tvl', address)).find(
+      (p) => p.t === end - BUCKET
+    )?.v;
+    if (!(tvl > 0) || !Number.isFinite(tvl)) continue;
+    const fees = await points('fees_lp', address);
+    const volumes = await points('volume', address);
+    out.push({
+      ...poolFields(pool),
+      tvlUsd: tvl,
+      apyBase: feeApy(sum(fees, 1), tvl, 1),
+      volumeUsd1d: sum(volumes, 1),
+      ...(hasWeek && {
+        apyBase7d: feeApy(sum(fees, 7), tvl, 7),
+        volumeUsd7d: sum(volumes, 7),
+      }),
+    });
+  }
+  return out.filter(keepFinite);
+}
+
+async function apy(timestamp = null) {
+  const pools = await getPools();
+  return timestamp === null
+    ? livePools(pools)
+    : historicalPools(pools, timestamp);
+}
 
 module.exports = {
   protocolId: '7798',
+  timetravel: true,
   apy,
   url: 'https://coffer.so',
 };
