@@ -24,7 +24,7 @@ const poolsQuery = gql`
       token1 { id symbol decimals }
       feeTier
       totalValueLockedUSD
-      poolDayData(first: 8, orderBy: date, orderDirection: desc) {
+      poolDayData(first: 9, orderBy: date, orderDirection: desc) {
         date
         volumeUSD
         feesUSD
