@@ -4,6 +4,7 @@ const utils = require('../utils');
 const API_URL = 'https://labc.ablesdxd.link/justlend/yieldInfos';
 const WTRX = 'TNUC9Qb1rRpS5CbWLmNMxXBjyFoydXjWFR';
 const TRX_NATIVE = 'T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb';
+const USDD = 'TXDk8mbtRbXeYuMNS83CfKPaYYT8XWv9Hz';
 const CONCURRENCY = 11;
 
 const getMarketDetails = async (tokedAddress) =>
@@ -44,6 +45,7 @@ const getApy = async () => {
   const pools = marketsData.map(({ data: market }) => {
     const collateralToken =
       market.collateralAddress === TRX_NATIVE ? WTRX : market.collateralAddress;
+    const apyReward = rewards[market.jtokenAddress]['USDDNEW'] * 100;
 
     return {
       pool: market.jtokenAddress,
@@ -54,8 +56,9 @@ const getApy = async () => {
       apyBase:
         ((Number(market.earnUSDPerDay) * 365) / Number(market.depositedUSD)) *
         100,
-      apyReward: rewards[market.jtokenAddress]['USDDNEW'] * 100,
-      rewardTokens: ['TPYmHEhy5n8TCEfYGqW2rPxsghSfzghPDn'],
+      apyReward,
+      // rewards are paid in the current USDD, not the legacy USDDOLD token
+      rewardTokens: apyReward > 0 ? [USDD] : [],
       underlyingTokens: [collateralToken],
       apyBaseBorrow: market.borrowedAPY * 100,
       borrowToken: collateralToken,
