@@ -13,7 +13,7 @@ const PriceABI = require("../abis/PriceABI.json");
 const MintABI = require("../abis/MintABI.json");
 const GMDStakingABI = require("../abis/GMDStakingABI.json");
 
-exports.RPC_ENDPOINT = "https://arb-mainnet.g.alchemy.com/v2/-g2xRou0mvYu9_rsilf44FQREKzsGTo2";
+exports.RPC_ENDPOINT = "https://arb1.arbitrum.io/rpc";
 
 exports.getContract = (abi, address, signer) => {
   const simpleRpcProvider = new ethers.providers.JsonRpcProvider(exports.RPC_ENDPOINT);
