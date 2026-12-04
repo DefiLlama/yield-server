@@ -277,13 +277,39 @@ const main = async () => {
         .then((r) => r.output.map((o) => o.output))
     )
   );
+  // extra rewards added through a stash are paid via a StashTokenWrapper: rewardToken() returns
+  // the wrapper (same name/symbol, no price), token() returns the token actually paid out
+  const uniqueRewardTokens = [...new Set(extraRtOut.filter(Boolean))];
+  const stashWrapped = (
+    await sdk.api.abi.multiCall({
+      calls: uniqueRewardTokens.map((target) => ({ target })),
+      abi: 'address:token',
+      chain: 'ethereum',
+      permitFailure: true,
+    })
+  ).output.map((o) => o.output);
+  const paidToken = Object.fromEntries(
+    uniqueRewardTokens.map((t, j) => [t, stashWrapped[j] || t])
+  );
+  const paidTokens = [...new Set(Object.values(paidToken))];
+  const paidDecimals = (
+    await sdk.api.abi.multiCall({
+      calls: paidTokens.map((target) => ({ target })),
+      abi: 'erc20:decimals',
+      chain: 'ethereum',
+      permitFailure: true,
+    })
+  ).output.map((o) => o.output);
+  const extraRewardsDecimals = Object.fromEntries(
+    paidTokens.map((t, j) => [t, Number(paidDecimals[j] ?? 18)])
+  );
   const extraPeriodFinish = new Array(extraRewardPoolAddresses.length).fill(null);
   const extraRewardRates = new Array(extraRewardPoolAddresses.length).fill(null);
   const extraRewardTokens = new Array(extraRewardPoolAddresses.length).fill(null);
   validExtras.forEach(({ i }, j) => {
     extraPeriodFinish[i] = extraPfOut[j];
     extraRewardRates[i] = extraRrOut[j];
-    extraRewardTokens[i] = extraRtOut[j];
+    extraRewardTokens[i] = extraRtOut[j] && paidToken[extraRtOut[j]];
   });
 
   const uniqueExtraTokens = [
@@ -309,7 +335,7 @@ const main = async () => {
     const isFinished = Date.now() > Number(pf) * 1000;
     if (isFinished) return;
     (poolExtraRewards[poolIdx] ||= []).push({
-      extraRewardRate: Number(rate) / 1e18,
+      extraRewardRate: Number(rate) / 10 ** extraRewardsDecimals[token],
       token,
     });
   });
