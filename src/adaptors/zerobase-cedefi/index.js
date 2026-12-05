@@ -88,7 +88,7 @@ const vaultAbi = {
     'function getCurrentRewardRate(address _token) view returns (uint256, uint256)',
 };
 
-function chainForPrices(chain) {
+function apiChain(chain) {
   if (chain === 'avalanche') return 'avax';
   return chain;
 }
@@ -108,6 +108,7 @@ const apy = async () => {
     Object.entries(VAULTS).map(async ([chain, cfg]) => {
       const vault = cfg.vault.toLowerCase();
       const chainName = utils.formatChain(chain);
+      const sdkChain = apiChain(chain);
 
       const tokenEntries = Object.entries(cfg.tokens).map(([symbol, addr]) => [
         symbol,
@@ -118,24 +119,24 @@ const apy = async () => {
       const [tvlRaw, rrRaw, decimalsRaw, { pricesByAddress }] =
         await Promise.all([
           sdk.api.abi.multiCall({
-            chain,
+            chain: sdkChain,
             abi: vaultAbi.getTVL,
             calls: tokenAddrs.map((token) => ({ target: vault, params: [token] })),
             permitFailure: true,
           }),
           sdk.api.abi.multiCall({
-            chain,
+            chain: sdkChain,
             abi: vaultAbi.getCurrentRewardRate,
             calls: tokenAddrs.map((token) => ({ target: vault, params: [token] })),
             permitFailure: true,
           }),
           sdk.api.abi.multiCall({
-            chain,
+            chain: sdkChain,
             abi: 'erc20:decimals',
             calls: tokenAddrs.map((t) => ({ target: t })),
             permitFailure: true,
           }),
-          utils.getPrices(tokenAddrs, chainForPrices(chain)),
+          utils.getPrices(tokenAddrs, sdkChain),
         ]);
 
       const pools = [];
