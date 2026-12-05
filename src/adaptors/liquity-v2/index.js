@@ -307,8 +307,13 @@ const ABIS = {
     for (const liquidation of liquidations) {
       advanceBalance(liquidation);
 
+      // The SP emits its balance update for the offset before TroveManager
+      // emits Liquidation, so currentBalance is already net of the burned BOLD.
+      // Add it back to get the deposits present just before the liquidation.
+      const depositsBefore = currentBalance + liquidation.debtOffsetBySP;
+
       // Only process liquidations if there was SP liquidity at that instant
-      if (currentBalance === 0) continue;
+      if (depositsBefore === 0) continue;
 
       // Net liquidation gain is collateral sent minus BOLD burned, expressed in USD
       const collateralValueUsd = liquidation.collSentToSP * liquidation.price;
@@ -318,7 +323,7 @@ const ABIS = {
       if (rewardUsd <= 0) continue;
 
       // Denominator is the SP deposits present just before the liquidation
-      const depositsUsd = currentBalance * boldPrice;
+      const depositsUsd = depositsBefore * boldPrice;
       if (depositsUsd <= 0) continue;
 
       dailyReturn += rewardUsd / depositsUsd;
