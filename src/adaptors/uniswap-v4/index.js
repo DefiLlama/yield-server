@@ -907,6 +907,51 @@ const fetchSwapTotals = async (
   return totalsByPoolId;
 };
 
+// getEventLogs halves its window on a full response and never widens it again,
+// so a range per request keeps one dense stretch of launchpad pools from
+// slowing the rest. measured on the public rpc (2026-12-05): 2M-block ranges
+// eight at a time read the three quote tokens in ~10 minutes, 10M-block ones in 18
+const INITIALIZE_RANGE = 2000000;
+const INITIALIZE_TOPIC = new ethers.utils.Interface([
+  INITIALIZE_EVENT,
+]).getEventTopic('Initialize');
+
+// each quote token in either currency slot. a range that fails rejects the
+// whole scan rather than publish part of the chain's pools
+const scanInitialize = async (
+  chainString,
+  config,
+  toBlock,
+  fromBlock = config.fromBlock
+) => {
+  const ranges = [];
+  for (let start = fromBlock; start <= toBlock; start += INITIALIZE_RANGE)
+    ranges.push([start, Math.min(start + INITIALIZE_RANGE - 1, toBlock)]);
+  const topicSets = Object.values(config.quoteTokens).flatMap((quote) => {
+    const topic = ethers.utils.hexZeroPad(quote, 32).toLowerCase();
+    return [
+      [INITIALIZE_TOPIC, null, topic],
+      [INITIALIZE_TOPIC, null, null, topic],
+    ];
+  });
+  const logs = await sdk.util.runInPromisePool({
+    items: topicSets.flatMap((topics) => ranges.map((range) => [topics, range])),
+    concurrency: 8,
+    processor: ([topics, [start, end]]) =>
+      sdk.getEventLogs({
+        target: config.poolManager,
+        chain: chainString,
+        fromBlock: start,
+        toBlock: end,
+        eventAbi: INITIALIZE_EVENT,
+        topics,
+        entireLog: true,
+        skipCache: true,
+      }),
+  });
+  return logs.flat();
+};
+
 // the subgraph prices a hook pool's fees at the dynamic-fee flag itself
 // (0x800000 ppm, ~839% of volume). the Swap logs carry what each swap paid, so
 // they set the fee rate and the subgraph supplies the volume. when the indexer
