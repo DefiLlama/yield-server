@@ -1,20 +1,27 @@
 const axios = require('axios');
-const { getTotalSupply, getSanctumLstApy, getPriceApiUrl } = require('../utils');
+const {
+  getStakePoolInfo,
+  calcSolanaLstApy,
+  getSanctumLstApy,
+  getPriceApiUrl,
+} = require('../utils');
 
 const BONKSOL_MINT = 'BonK1YhkXEGLZzwtcvRTip3gAL9nCeQD7ppZBLXhtTs';
-const priceKey = `solana:${BONKSOL_MINT}`;
+const STAKE_POOL = 'ArAQfbzsdotoKB5jJcZa3ajQrrPcWr2YQoDAEAiFxJAC';
 const SOL = 'So11111111111111111111111111111111111111112';
+const solKey = `solana:${SOL}`;
 
 const apy = async () => {
-  const [totalSupply, priceRes, apyBase] = await Promise.all([
-    getTotalSupply(BONKSOL_MINT),
-    axios.get(getPriceApiUrl(`/prices/current/${priceKey}`)),
+  const [stakePool, priceRes, sanctumApy] = await Promise.all([
+    getStakePoolInfo(STAKE_POOL),
+    axios.get(getPriceApiUrl(`/prices/current/${solKey}`)),
     getSanctumLstApy(BONKSOL_MINT),
   ]);
 
-  const currentPrice = priceRes.data.coins[priceKey]?.price;
-  if (!currentPrice) throw new Error('Unable to fetch bonkSOL price');
+  const solPrice = priceRes.data.coins[solKey]?.price;
+  if (!solPrice) throw new Error('Unable to fetch SOL price');
 
+  const apyBase = sanctumApy ?? calcSolanaLstApy(stakePool);
   if (apyBase == null)
     throw new Error(`Unable to fetch APY for ${BONKSOL_MINT}`);
 
@@ -24,7 +31,7 @@ const apy = async () => {
       chain: 'Solana',
       project: 'bonk-staked-sol',
       symbol: 'bonkSOL',
-      tvlUsd: totalSupply * currentPrice,
+      tvlUsd: stakePool.tvlSol * solPrice,
       apyBase,
       underlyingTokens: [SOL],
       poolMeta: '5% rewards fee',
