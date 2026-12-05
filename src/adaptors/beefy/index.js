@@ -49,6 +49,7 @@ const networkMapping = {
   1666600000: 'harmony',
   146: 'sonic',
   143: 'monad',
+  4663: 'robinhood',
 };
 
 const extractePoolMetaDate = (string) => {
