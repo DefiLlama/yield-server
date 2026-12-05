@@ -80,6 +80,7 @@ const ONCHAIN_CHAINS = {
       USDG: '0x5fc5360d0400a0fd4f2af552add042d716f1d168',
       SPY: '0x117cc2133c37b721f49de2a7a74833232b3b4c0c',
       cbBTC: '0xcec185eb182c47d1ba1efc84e6959e18cd620be4',
+      ETH: ethers.constants.AddressZero,
     },
   },
 };
@@ -296,21 +297,30 @@ const MAX_CANDIDATE_FEE = 100000;
 const isCandidateFee = (fee) =>
   isDynamicFeePool(fee) || Number(fee) <= MAX_CANDIDATE_FEE;
 
+// both sides a stock or a quote token, at least one of them a stock
+const isStockPair = ({ args }, stocks, quotes) => {
+  const [token0, token1] = [args.currency0, args.currency1].map((token) =>
+    String(token).toLowerCase()
+  );
+  const known = (token) => stocks.has(token) || quotes.includes(token);
+  return (
+    known(token0) && known(token1) && (stocks.has(token0) || stocks.has(token1))
+  );
+};
+
 // one pool per id across the scans (a stock/SPY-USDG pair is in two of them, a
-// range boundary can repeat a log): both sides a stock or a quote token, at
-// least one of them a stock
+// range boundary can repeat a log)
 const stockPoolsFromLogs = (logs, stocks, quotes) => {
-  const known = new Set([...stocks, ...quotes]);
   const byId = {};
-  for (const { args, blockNumber } of logs) {
+  for (const log of logs) {
+    if (!isStockPair(log, stocks, quotes)) continue;
+    const { args, blockNumber } = log;
     const [id, token0, token1, hooks] = [
       args.id,
       args.currency0,
       args.currency1,
       args.hooks,
     ].map((value) => String(value).toLowerCase());
-    if (!known.has(token0) || !known.has(token1)) continue;
-    if (!stocks.has(token0) && !stocks.has(token1)) continue;
     const initBlock = Number(blockNumber);
     if (byId[id] && byId[id].initBlock <= initBlock) continue;
     byId[id] = {
@@ -916,12 +926,15 @@ const INITIALIZE_TOPIC = new ethers.utils.Interface([
   INITIALIZE_EVENT,
 ]).getEventTopic('Initialize');
 
-// each quote token in either currency slot. a range that fails rejects the
+// each quote token in either currency slot; native ETH sorts first, so it is
+// always currency0. `keep` runs on each range as it arrives: the ETH scan alone
+// is ~580k launchpad pools, too many to hold. a range that fails rejects the
 // whole scan rather than publish part of the chain's pools
 const scanInitialize = async (
   chainString,
   config,
   toBlock,
+  keep = () => true,
   fromBlock = config.fromBlock
 ) => {
   const ranges = [];
@@ -929,27 +942,29 @@ const scanInitialize = async (
     ranges.push([start, Math.min(start + INITIALIZE_RANGE - 1, toBlock)]);
   const topicSets = Object.values(config.quoteTokens).flatMap((quote) => {
     const topic = ethers.utils.hexZeroPad(quote, 32).toLowerCase();
-    return [
-      [INITIALIZE_TOPIC, null, topic],
-      [INITIALIZE_TOPIC, null, null, topic],
-    ];
+    const currency0 = [INITIALIZE_TOPIC, null, topic];
+    return quote === ethers.constants.AddressZero
+      ? [currency0]
+      : [currency0, [INITIALIZE_TOPIC, null, null, topic]];
   });
   const logs = await sdk.util.runInPromisePool({
     items: topicSets.flatMap((topics) =>
       ranges.map((range) => [topics, range])
     ),
     concurrency: 8,
-    processor: ([topics, [start, end]]) =>
-      sdk.getEventLogs({
-        target: config.poolManager,
-        chain: chainString,
-        fromBlock: start,
-        toBlock: end,
-        eventAbi: INITIALIZE_EVENT,
-        topics,
-        entireLog: true,
-        skipCache: true,
-      }),
+    processor: async ([topics, [start, end]]) =>
+      (
+        await sdk.getEventLogs({
+          target: config.poolManager,
+          chain: chainString,
+          fromBlock: start,
+          toBlock: end,
+          eventAbi: INITIALIZE_EVENT,
+          topics,
+          entireLog: true,
+          skipCache: true,
+        })
+      ).filter(keep),
   });
   return logs.flat();
 };
@@ -1142,12 +1157,12 @@ const getRobinhoodStocks = async () => {
   );
 };
 
-// symbol and decimals from the tokens themselves; a pool with a token that
-// answers neither is left out
+// symbol and decimals from the tokens themselves (native ETH has no contract);
+// a pool with a token that answers neither is left out
 const withTokenMeta = async (chainString, pools) => {
   const tokens = [
     ...new Set(pools.flatMap((pool) => [pool.token0.id, pool.token1.id])),
-  ];
+  ].filter((token) => token !== ethers.constants.AddressZero);
   const [symbols, decimals] = await Promise.all(
     ['erc20:symbol', 'erc20:decimals'].map(async (abi) => {
       const { output } = await sdk.api.abi.multiCall({
@@ -1159,6 +1174,8 @@ const withTokenMeta = async (chainString, pools) => {
       return Object.fromEntries(output.map((r, i) => [tokens[i], r.output]));
     })
   );
+  symbols[ethers.constants.AddressZero] = 'ETH';
+  decimals[ethers.constants.AddressZero] = 18;
   const meta = (id) => ({ id, symbol: symbols[id], decimals: decimals[id] });
   return pools
     .filter((pool) =>
@@ -1186,10 +1203,13 @@ const topLvlOnchain = async (chainString, config) => {
     const firstBlockOfDay =
       dayStart.timestamp < previousDay ? dayStart.block + 1 : dayStart.block;
 
+    const quotes = Object.values(config.quoteTokens);
     const candidates = stockPoolsFromLogs(
-      await scanInitialize(chainString, config, head.number),
+      await scanInitialize(chainString, config, head.number, (log) =>
+        isStockPair(log, stocks, quotes)
+      ),
       stocks,
-      Object.values(config.quoteTokens)
+      quotes
     ).filter((pool) => isCandidateFee(pool.feeTier));
 
     const { output: liquidity } = await sdk.api.abi.multiCall({
