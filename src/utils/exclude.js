@@ -562,6 +562,7 @@ const excludedProtocols = [
   { id: '6098', slug: 'mosaic-amm' }, // mosaic.ag and its stats api return 404 (2026-12-02), protocol tvl $1.5k
   { id: '7825', slug: 'gremlix' }, // grid-trading vault down 12.8% over 30d, 1d annualisation swings between negative and 18,547%
   { id: '6507', slug: 'sprinter' }, // subgraph deleted, no profit deposited in 60d (share price flat)
+  { id: '7111', slug: 'thesauros' },
 ];
 
 const excludeAdaptors = excludedProtocols.map((protocol) => protocol.slug);
