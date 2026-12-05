@@ -33,10 +33,12 @@ const getLendingPoolData = async () => {
             project: 'curve-llamalend',
             symbol: borrowed.symbol,
             poolMeta: collateral.symbol + ' collateral',
-            tvlUsd: vault.usdTotal,
+            tvlUsd: availableBorrowUsd,
             underlyingTokens: [borrowed.address],
             url: vault.lendingVaultUrls.deposit,
-            apyBase: vault.rates.lendApyPcent
+            apyBase: vault.rates.lendApyPcent,
+            totalSupplyUsd: vault.totalSupplied.usdTotal,
+            totalBorrowUsd: vault.borrowed.usdTotal
           },
           {
             pool: vault.address + '-' + vault.blockchainId + '-borrow',
