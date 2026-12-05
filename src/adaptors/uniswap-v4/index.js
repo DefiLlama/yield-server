@@ -1144,7 +1144,8 @@ const topLvlFallback = async (
 };
 
 // a pool that existed before the day's first block traded all of it
-const hasFullDay = (initBlock, dayStartBlock) => initBlock < dayStartBlock;
+const initializedBeforeDay = (initBlock, dayStartBlock) =>
+  initBlock < dayStartBlock;
 
 const getRobinhoodStocks = async () => {
   const data = await utils.getData(ROBINHOOD_ASSETS_URL);
@@ -1158,7 +1159,7 @@ const getRobinhoodStocks = async () => {
 };
 
 // symbol and decimals from the tokens themselves (native ETH has no contract);
-// a pool with a token that answers neither is left out
+// a pool with a token that does not answer both is left out
 const withTokenMeta = async (chainString, pools) => {
   const tokens = [
     ...new Set(pools.flatMap((pool) => [pool.token0.id, pool.token1.id])),
@@ -1179,7 +1180,9 @@ const withTokenMeta = async (chainString, pools) => {
   const meta = (id) => ({ id, symbol: symbols[id], decimals: decimals[id] });
   return pools
     .filter((pool) =>
-      [pool.token0.id, pool.token1.id].every((id) => decimals[id] != null)
+      [pool.token0.id, pool.token1.id].every(
+        (id) => symbols[id] != null && decimals[id] != null
+      )
     )
     .map((pool) => ({
       ...pool,
@@ -1247,7 +1250,7 @@ const topLvlOnchain = async (chainString, config) => {
         pool.price0 !== undefined
           ? (Number(raw0) / 10 ** Number(pool.token0.decimals)) * pool.price0
           : (Number(raw1) / 10 ** Number(pool.token1.decimals)) * pool.price1;
-      const fullDay = hasFullDay(pool.initBlock, firstBlockOfDay);
+      const fullDay = initializedBeforeDay(pool.initBlock, firstBlockOfDay);
       const volumeUsd1d = !fullDay
         ? undefined
         : totals
