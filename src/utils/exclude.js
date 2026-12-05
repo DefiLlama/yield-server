@@ -563,6 +563,7 @@ const excludedProtocols = [
   { id: '7825', slug: 'gremlix' }, // grid-trading vault down 12.8% over 30d, 1d annualisation swings between negative and 18,547%
   { id: '6507', slug: 'sprinter' }, // subgraph deleted, no profit deposited in 60d (share price flat)
   { id: '7111', slug: 'thesauros' },
+  { id: '5540', slug: 'zeebu' }, // reward distributions stopped (eth last period 2026-01-05, base/bsc none since), no activity since may 2026
 ];
 
 const excludeAdaptors = excludedProtocols.map((protocol) => protocol.slug);
