@@ -50,6 +50,8 @@ const POOL_MANAGERS = {
   avax: '0x06380c0e0912312b5150364b9dc4542ba0dbbc85',
   optimism: '0x9a13f98cb987694c9f086b1f5eb990eea8264ec3',
   monad: '0x188d586ddcf52439676ca21a244753fa19f9ea8e',
+  // no subgraph: Uniswap's sdk-core ROBINHOOD_ADDRESSES
+  robinhood: '0x8366a39cc670b4001a1121b8f6a443a643e40951',
 };
 
 // each one's poolManager() is the entry above
@@ -63,7 +65,29 @@ const STATE_VIEWS = {
   avax: '0xc3c9e198c735a4b97e3e683f391ccbdd60b69286',
   optimism: '0xc18a3169788f4f75a170290584eca6395c75ecdb',
   monad: '0x77395f3b2e73ae90843717371294fa97cc419d64',
+  robinhood: '0xf3334192d15450cdd385c8b70e03f9a6bd9e673b',
 };
+
+// no subgraph is published for robinhood (Uniswap/v4-subgraph#97), so its pools
+// come from the PoolManager's Initialize logs. nearly all of the chain's v4
+// pools are launchpad tokens; only pools quoted in these tokens are read, and
+// kept when one side is a Robinhood stock token
+const ONCHAIN_CHAINS = {
+  robinhood: {
+    poolManager: POOL_MANAGERS.robinhood,
+    fromBlock: 9070,
+    quoteTokens: {
+      USDG: '0x5fc5360d0400a0fd4f2af552add042d716f1d168',
+      SPY: '0x117cc2133c37b721f49de2a7a74833232b3b4c0c',
+      cbBTC: '0xcec185eb182c47d1ba1efc84e6959e18cd620be4',
+    },
+  },
+};
+// Robinhood's own list of its stock tokens, read as uniswap-v3/onchain.js does
+const ROBINHOOD_ASSETS_URL = 'https://api.robinhood.com/rhj/assets';
+const ROBINHOOD_CHAIN_ID = 4663;
+const INITIALIZE_EVENT =
+  'event Initialize(bytes32 indexed id, address indexed currency0, address indexed currency1, uint24 fee, int24 tickSpacing, address hooks, uint160 sqrtPriceX96, int24 tick)';
 
 // Uniswap's ReservesLens, same address on every chain: a pool's liquidity
 // principal. the subgraphs' reserves also keep every fee ever paid
@@ -265,6 +289,41 @@ const poolKeyOf = (pool, lpFee) => {
     (candidate) => poolIdOf(keyWithFee(candidate)) === pool.id.toLowerCase()
   );
   return fee === undefined ? undefined : keyWithFee(fee);
+};
+
+// above 10% a pool is a launchpad's or abandoned; the flag is a hook's own fee
+const MAX_CANDIDATE_FEE = 100000;
+const isCandidateFee = (fee) =>
+  isDynamicFeePool(fee) || Number(fee) <= MAX_CANDIDATE_FEE;
+
+// one pool per id across the scans (a stock/SPY-USDG pair is in two of them, a
+// range boundary can repeat a log): both sides a stock or a quote token, at
+// least one of them a stock
+const stockPoolsFromLogs = (logs, stocks, quotes) => {
+  const known = new Set([...stocks, ...quotes]);
+  const byId = {};
+  for (const { args, blockNumber } of logs) {
+    const [id, token0, token1, hooks] = [
+      args.id,
+      args.currency0,
+      args.currency1,
+      args.hooks,
+    ].map((value) => String(value).toLowerCase());
+    if (!known.has(token0) || !known.has(token1)) continue;
+    if (!stocks.has(token0) && !stocks.has(token1)) continue;
+    const initBlock = Number(blockNumber);
+    if (byId[id] && byId[id].initBlock <= initBlock) continue;
+    byId[id] = {
+      id,
+      token0: { id: token0 },
+      token1: { id: token1 },
+      feeTier: String(args.fee),
+      tickSpacing: String(args.tickSpacing),
+      hooks,
+      initBlock,
+    };
+  }
+  return Object.values(byId);
 };
 
 // one pool the lens reverts on fails its whole call, so a failed call is read
