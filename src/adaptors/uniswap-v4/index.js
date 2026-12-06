@@ -50,7 +50,7 @@ const POOL_MANAGERS = {
   avax: '0x06380c0e0912312b5150364b9dc4542ba0dbbc85',
   optimism: '0x9a13f98cb987694c9f086b1f5eb990eea8264ec3',
   monad: '0x188d586ddcf52439676ca21a244753fa19f9ea8e',
-  // no subgraph: Uniswap's sdk-core ROBINHOOD_ADDRESSES
+  // no public subgraph: Uniswap's sdk-core ROBINHOOD_ADDRESSES
   robinhood: '0x8366a39cc670b4001a1121b8f6a443a643e40951',
 };
 
@@ -68,10 +68,11 @@ const STATE_VIEWS = {
   robinhood: '0xf3334192d15450cdd385c8b70e03f9a6bd9e673b',
 };
 
-// no subgraph is published for robinhood (Uniswap/v4-subgraph#97), so its pools
-// come from the PoolManager's Initialize logs. nearly all of the chain's v4
-// pools are launchpad tokens; only pools quoted in these tokens are read, and
-// kept when one side is a Robinhood stock token
+// robinhood's v4 subgraph is deployed to goldsky (Uniswap/v4-subgraph#87) but
+// has no public endpoint (#97), so its pools come from the PoolManager's
+// Initialize logs. nearly all of the chain's v4 pools are launchpad tokens;
+// only pools quoted in these tokens are read, and kept when one side is a
+// Robinhood stock token
 const ONCHAIN_CHAINS = {
   robinhood: {
     poolManager: POOL_MANAGERS.robinhood,
@@ -928,14 +929,16 @@ const INITIALIZE_TOPIC = new ethers.utils.Interface([
 
 // each quote token in either currency slot; native ETH sorts first, so it is
 // always currency0. `keep` runs on each range as it arrives: the ETH scan alone
-// is ~580k launchpad pools, too many to hold. a range that fails rejects the
-// whole scan rather than publish part of the chain's pools
+// is ~580k launchpad pools, too many to hold. a range that fails, or would
+// start after `deadline`, rejects the whole scan rather than publish part of
+// the chain's pools
 const scanInitialize = async (
   chainString,
   config,
   toBlock,
   keep = () => true,
-  fromBlock = config.fromBlock
+  fromBlock = config.fromBlock,
+  deadline = Infinity
 ) => {
   const ranges = [];
   for (let start = fromBlock; start <= toBlock; start += INITIALIZE_RANGE)
@@ -952,8 +955,9 @@ const scanInitialize = async (
       ranges.map((range) => [topics, range])
     ),
     concurrency: 8,
-    processor: async ([topics, [start, end]]) =>
-      (
+    processor: async ([topics, [start, end]]) => {
+      if (Date.now() > deadline) throw new Error('time limit reached');
+      return (
         await sdk.getEventLogs({
           target: config.poolManager,
           chain: chainString,
@@ -964,7 +968,8 @@ const scanInitialize = async (
           entireLog: true,
           skipCache: true,
         })
-      ).filter(keep),
+      ).filter(keep);
+    },
   });
   return logs.flat();
 };
@@ -1194,90 +1199,122 @@ const withTokenMeta = async (chainString, pools) => {
 // live run only: the pools come from the Initialize logs up to the current
 // block, and fees from the last completed UTC day of Swap logs, priced as in
 // topLvlFallback
-const topLvlOnchain = async (chainString, config) => {
-  try {
-    const today = Math.floor(Date.now() / 1000 / 86400);
-    const previousDay = (today - 1) * 86400;
-    const [stocks, head, dayStart] = await Promise.all([
-      getRobinhoodStocks(),
-      sdk.api.util.getLatestBlock(chainString),
-      getBlockAt(chainString, previousDay),
-    ]);
-    const firstBlockOfDay =
-      dayStart.timestamp < previousDay ? dayStart.block + 1 : dayStart.block;
+const onchainPools = async (chainString, config, deadline) => {
+  const today = Math.floor(Date.now() / 1000 / 86400);
+  const previousDay = (today - 1) * 86400;
+  const [stocks, head, dayStart] = await Promise.all([
+    getRobinhoodStocks(),
+    sdk.api.util.getLatestBlock(chainString),
+    getBlockAt(chainString, previousDay),
+  ]);
+  const firstBlockOfDay =
+    dayStart.timestamp < previousDay ? dayStart.block + 1 : dayStart.block;
 
-    const quotes = Object.values(config.quoteTokens);
-    const candidates = stockPoolsFromLogs(
-      await scanInitialize(chainString, config, head.number, (log) =>
-        isStockPair(log, stocks, quotes)
-      ),
-      stocks,
-      quotes
-    ).filter((pool) => isCandidateFee(pool.feeTier));
-
-    const { output: liquidity } = await sdk.api.abi.multiCall({
-      chain: chainString,
-      target: STATE_VIEWS[chainString],
-      abi: 'function getLiquidity(bytes32 poolId) view returns (uint128 liquidity)',
-      calls: candidates.map((pool) => ({ params: [pool.id] })),
-      permitFailure: true,
-    });
-    const active = candidates.filter(
-      (_, i) => liquidity[i].output && BigInt(liquidity[i].output) > 0n
-    );
-
-    const pools = await priceAboveTvlMin(
-      await withOnChainState(
-        chainString,
-        await withTokenMeta(chainString, active)
-      ),
+  const quotes = Object.values(config.quoteTokens);
+  const candidates = stockPoolsFromLogs(
+    await scanInitialize(
       chainString,
-      false
-    );
+      config,
+      head.number,
+      (log) => isStockPair(log, stocks, quotes),
+      config.fromBlock,
+      deadline
+    ),
+    stocks,
+    quotes
+  ).filter((pool) => isCandidateFee(pool.feeTier));
 
-    const swapTotals = await fetchSwapTotals(
+  const { output: liquidity } = await sdk.api.abi.multiCall({
+    chain: chainString,
+    target: STATE_VIEWS[chainString],
+    abi: 'function getLiquidity(bytes32 poolId) view returns (uint128 liquidity)',
+    calls: candidates.map((pool) => ({ params: [pool.id] })),
+    permitFailure: true,
+  });
+  const active = candidates.filter(
+    (_, i) => liquidity[i].output && BigInt(liquidity[i].output) > 0n
+  );
+
+  const pools = await priceAboveTvlMin(
+    await withOnChainState(
       chainString,
-      config.poolManager,
-      previousDay,
-      today * 86400,
-      pools.map((pool) => pool.id)
-    );
+      await withTokenMeta(chainString, active)
+    ),
+    chainString,
+    false
+  );
 
-    return pools.map((pool) => {
-      const totals = swapTotals[pool.id];
-      // either leg prices a swap; token0 first only because it is arbitrary
-      const toUsd = (raw0, raw1) =>
-        pool.price0 !== undefined
-          ? (Number(raw0) / 10 ** Number(pool.token0.decimals)) * pool.price0
-          : (Number(raw1) / 10 ** Number(pool.token1.decimals)) * pool.price1;
-      const fullDay = initializedBeforeDay(pool.initBlock, firstBlockOfDay);
-      const volumeUsd1d = !fullDay
+  const swapTotals = await fetchSwapTotals(
+    chainString,
+    config.poolManager,
+    previousDay,
+    today * 86400,
+    pools.map((pool) => pool.id)
+  );
+
+  return pools.map((pool) => {
+    const totals = swapTotals[pool.id];
+    // either leg prices a swap; token0 first only because it is arbitrary
+    const toUsd = (raw0, raw1) =>
+      pool.price0 !== undefined
+        ? (Number(raw0) / 10 ** Number(pool.token0.decimals)) * pool.price0
+        : (Number(raw1) / 10 ** Number(pool.token1.decimals)) * pool.price1;
+    const fullDay = initializedBeforeDay(pool.initBlock, firstBlockOfDay);
+    const volumeUsd1d = !fullDay
+      ? undefined
+      : totals
+      ? toUsd(totals.amount0, totals.amount1)
+      : 0;
+    const feeUsd1d = !fullDay
+      ? undefined
+      : lpFeesUsd(
+          totals ? toUsd(totals.fees0, totals.fees1) : 0,
+          volumeUsd1d,
+          pool.protocolFee
+        );
+    const apyBase =
+      feeUsd1d === undefined
         ? undefined
-        : totals
-        ? toUsd(totals.amount0, totals.amount1)
+        : pool.totalValueLockedUSD > 0 && feeUsd1d > 0
+        ? (feeUsd1d * 365 * 100) / pool.totalValueLockedUSD
         : 0;
-      const feeUsd1d = !fullDay
-        ? undefined
-        : lpFeesUsd(
-            totals ? toUsd(totals.fees0, totals.fees1) : 0,
-            volumeUsd1d,
-            pool.protocolFee
-          );
-      const apyBase =
-        feeUsd1d === undefined
-          ? undefined
-          : pool.totalValueLockedUSD > 0 && feeUsd1d > 0
-          ? (feeUsd1d * 365 * 100) / pool.totalValueLockedUSD
-          : 0;
-      return formatPool(chainString, {
-        ...pool,
-        apyBase,
-        volumeUsd1d,
-      });
+    return formatPool(chainString, {
+      ...pool,
+      apyBase,
+      volumeUsd1d,
     });
+  });
+};
+
+// the scan reads every Initialize log since the chain's first v4 block over
+// rpc: robinhood is a v4-only chain in the sdk's indexer, and serverless.yml
+// passes only the v2 indexer settings. main awaits every chain together and
+// triggerAdaptor stops at 900 s, so past this limit the chain is left out of
+// that run and the scan stops starting ranges
+const ONCHAIN_TIME_LIMIT_MS = 600 * 1000;
+
+const topLvlOnchain = async (
+  chainString,
+  config,
+  timeLimitMs = ONCHAIN_TIME_LIMIT_MS
+) => {
+  let timer;
+  const timeLimit = new Promise((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`time limit of ${timeLimitMs / 1000} s reached`)),
+      timeLimitMs
+    );
+  });
+  try {
+    return await Promise.race([
+      onchainPools(chainString, config, Date.now() + timeLimitMs),
+      timeLimit,
+    ]);
   } catch (e) {
     console.log(`${chainString} onchain`, e);
     return [];
+  } finally {
+    clearTimeout(timer);
   }
 };
 
