@@ -923,15 +923,18 @@ const fetchSwapTotals = async (
 // slowing the rest. on the public rpc (2026-12-05), eight at a time, one quote
 // token after another: 2M-block ranges took 10 minutes, 10M-block ones 18
 const INITIALIZE_RANGE = 2000000;
-const INITIALIZE_TOPIC = new ethers.utils.Interface([
-  INITIALIZE_EVENT,
-]).getEventTopic('Initialize');
+const INITIALIZE_INTERFACE = new ethers.utils.Interface([INITIALIZE_EVENT]);
+const INITIALIZE_TOPIC = INITIALIZE_INTERFACE.getEventTopic('Initialize');
+// an indexed address topic is the address left-padded to 32 bytes
+const topicAddress = (topic) => ethers.utils.hexDataSlice(topic, 12);
 
 // each quote token in either currency slot; native ETH sorts first, so it is
-// always currency0. `keep` runs on each range as it arrives: the ETH scan alone
-// is ~580k launchpad pools, too many to hold. a range that fails, or would
-// start after `deadline`, rejects the whole scan rather than publish part of
-// the chain's pools
+// always currency0. `keep` runs on each range as it arrives, on currency0 and
+// currency1 read from the raw topics (both are indexed), and only the logs it
+// keeps are decoded: the ETH scan alone is ~580k launchpad pools, too many to
+// hold, and decoding them all was most of the scan's cpu. a range that fails,
+// or would start after `deadline`, rejects the whole scan rather than publish
+// part of the chain's pools
 const scanInitialize = async (
   chainString,
   config,
@@ -957,18 +960,27 @@ const scanInitialize = async (
     concurrency: 8,
     processor: async ([topics, [start, end]]) => {
       if (Date.now() > deadline) throw new Error('time limit reached');
-      return (
-        await sdk.getEventLogs({
-          target: config.poolManager,
-          chain: chainString,
-          fromBlock: start,
-          toBlock: end,
-          eventAbi: INITIALIZE_EVENT,
-          topics,
-          entireLog: true,
-          skipCache: true,
-        })
-      ).filter(keep);
+      const logs = await sdk.getEventLogs({
+        target: config.poolManager,
+        chain: chainString,
+        fromBlock: start,
+        toBlock: end,
+        topics,
+        skipCache: true,
+      });
+      return logs
+        .filter((log) =>
+          keep({
+            args: {
+              currency0: topicAddress(log.topics[2]),
+              currency1: topicAddress(log.topics[3]),
+            },
+          })
+        )
+        .map((log) => ({
+          ...log,
+          args: INITIALIZE_INTERFACE.parseLog(log).args,
+        }));
     },
   });
   return logs.flat();
