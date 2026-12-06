@@ -236,7 +236,9 @@ const getAlbAprs = async (chain, volumeUsd7dByPool = {}) => {
     })
     .then((o) => Number(o.output));
 
-  const pids = Array.from({ length: poolLength }, (_, i) => i).filter((i) => i !== 0);
+  // Pid 0 is a real farm here. The old masterchef skip does not apply: that pid was ALB
+  // staking, and on the Distributor it is the full-range ALB/WETH vault.
+  const pids = Array.from({ length: poolLength }, (_, i) => i);
   if (pids.length === 0) return processPoolInfos([], volumeUsd7dByPool);
 
   const calls = pids.map((pid) => ({ target: DISTRIBUTOR, params: [pid] }));
