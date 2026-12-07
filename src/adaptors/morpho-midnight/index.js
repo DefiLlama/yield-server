@@ -2,7 +2,7 @@ const sdk = require('@defillama/sdk');
 const utils = require('../utils');
 const {
   TAKE_EVENT,
-  interpolateTimestamp,
+  logTimestamp,
   marketRates,
   minTakeUnits,
   buildPool,
@@ -38,13 +38,14 @@ const getChainPools = async (chain, now) => {
     chain,
   });
   const takesById = {};
-  for (const { args, blockNumber } of logs) {
+  for (const log of logs) {
+    const { args } = log;
     (takesById[args.id_] ??= []).push({
       units: args.units,
       buyerAssets: args.buyerAssets,
       sellerAssets: args.sellerAssets,
       buyerPendingFeeIncrease: args.buyerPendingFeeIncrease,
-      timestamp: interpolateTimestamp(Number(blockNumber), from, to),
+      timestamp: logTimestamp(log, from, to),
     });
   }
   const ids = Object.keys(takesById);

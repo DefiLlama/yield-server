@@ -30,13 +30,19 @@ const takeApys = (take, maturity) => {
   };
 };
 
-// Not every RPC returns blockTimestamp with logs: place a block in time between two blocks of known time.
+// Fallback when an RPC returns logs without blockTimestamp: place a block in time between two blocks of known time.
 const interpolateTimestamp = (block, from, to) =>
   Math.round(
     from.timestamp +
       ((block - from.block) * (to.timestamp - from.timestamp)) /
         (to.block - from.block)
   );
+
+// Time of a Take log: the RPC's blockTimestamp when present, else interpolated (block times change over time).
+const logTimestamp = ({ blockNumber, blockTimestamp }, from, to) => {
+  const t = Number(blockTimestamp);
+  return t > 0 ? t : interpolateTimestamp(Number(blockNumber), from, to);
+};
 
 // Units-weighted lender and borrower APY (percent) of one market's Takes; null if none carries a rate.
 const marketRates = (takes, maturity, minUnits) => {
@@ -132,6 +138,7 @@ module.exports = {
   isRateTake,
   takeApys,
   interpolateTimestamp,
+  logTimestamp,
   marketRates,
   minTakeUnits,
   buildPool,
