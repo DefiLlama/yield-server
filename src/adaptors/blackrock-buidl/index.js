@@ -29,12 +29,11 @@ const SOLANA_FEED = 'CPKJ57Kvxf8Xrz1o3hqBK52SqqEUAPp1NVdCK94bDGSX'; // BUIDL_SOL
 const APTOS_NODE = 'https://fullnode.mainnet.aptoslabs.com/v1';
 const APTOS_RESOURCE_ACCOUNT =
   '0x50038be55be5b964cfa32cf128b5cf05f123959f286b4cc02b86cafd48945f89';
-const APTOS_TOKEN_DATA_TYPE =
-  '0x4de5876d8a8e2be7af6af9f3ca94d9e4fafb24b5f4a5848078d8eb08f08e808a::ds_token::TokenData';
+// ds_token::TokenData.total_issued is cumulative and never falls on burn; read the live supply.
+const APTOS_SUPPLY_TYPE = '0x1::fungible_asset::ConcurrentSupply';
 const APTOS_DECIMALS = 6;
-// ponytail: RedStone has no Aptos feed and Aptos shows no on-chain dividend
-// mints. Securitize lists Aptos in the 20 bps fee tier with Avalanche and
-// Polygon (Ethereum/ARB/OP: 50 bps), so proxy it to the Avalanche feed.
+// ponytail: RedStone has no Aptos feed. Securitize lists Aptos in the 20 bps
+// fee tier with Avalanche and Polygon (Ethereum/ARB/OP: 50 bps), so proxy it to the Avalanche feed.
 const APTOS_FEED = { chain: 'avax', address: '0xB89Cc2Ce1CaD0d26Fed6794C1f4cF4b28684624A' }; // BUIDL_AVALANCHE_DAILY_ACCRUAL
 
 const now = () => Date.now() / 1000;
@@ -150,13 +149,13 @@ const apy = async () => {
     });
   }
 
-  const aptosTokenData = aptosResources.find(
-    (r) => r.type === APTOS_TOKEN_DATA_TYPE
+  const aptosSupplyRes = aptosResources.find(
+    (r) => r.type === APTOS_SUPPLY_TYPE
   );
   const aptosApy = dailyAccrualToApy(aptosRate);
-  if (aptosTokenData && aptosApy !== null) {
+  if (aptosSupplyRes && aptosApy !== null) {
     const aptosSupply =
-      Number(aptosTokenData.data.total_issued) / 10 ** APTOS_DECIMALS;
+      Number(aptosSupplyRes.data.current.value) / 10 ** APTOS_DECIMALS;
     if (aptosSupply > 10000) {
       pools.push({
         pool: `${APTOS_RESOURCE_ACCOUNT}-aptos`,
