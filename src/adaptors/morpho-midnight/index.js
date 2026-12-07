@@ -1,0 +1,114 @@
+const sdk = require('@defillama/sdk');
+const utils = require('../utils');
+const {
+  TAKE_EVENT,
+  interpolateTimestamp,
+  marketRates,
+  minTakeUnits,
+  buildPool,
+} = require('./math');
+
+const MIDNIGHT = {
+  ethereum: '0x471686c42792F93528B000beF54bC10E3aa2045f',
+  base: '0xAdedD8ab6dE832766Fedf0FaC4992E5C4D3EA18A',
+};
+
+// A market's rate comes from its Takes of the last 30 days; markets without one are not listed.
+const WINDOW = 30 * 86400;
+
+const ABI = {
+  toMarket:
+    'function toMarket(bytes32 id) view returns ((uint256 chainId, address midnight, address loanToken, (address token, uint256 lltv, uint256 liquidationCursor, address oracle)[] collateralParams, uint256 maturity, uint256 rcfThreshold, address enterGate, address liquidatorGate))',
+  marketState:
+    'function marketState(bytes32 id) view returns (uint128 totalUnits, uint128 lossFactor, uint128 withdrawable, uint128 continuousFeeCredit, uint16 settlementFeeCbp0, uint16 settlementFeeCbp1, uint16 settlementFeeCbp2, uint16 settlementFeeCbp3, uint16 settlementFeeCbp4, uint16 settlementFeeCbp5, uint16 settlementFeeCbp6, uint32 continuousFee, uint8 tickSpacing)',
+};
+
+const getChainPools = async (chain, now) => {
+  const target = MIDNIGHT[chain];
+  const [fromBlock] = await utils.getBlocksByTime([now - WINDOW], chain);
+  const head = await sdk.api.util.getLatestBlock(chain);
+  const from = { block: fromBlock, timestamp: now - WINDOW };
+  const to = { block: head.number, timestamp: head.timestamp };
+
+  const logs = await sdk.getEventLogs({
+    target,
+    eventAbi: TAKE_EVENT,
+    fromBlock,
+    toBlock: head.number,
+    chain,
+  });
+  const takesById = {};
+  for (const { args, blockNumber } of logs) {
+    (takesById[args.id_] ??= []).push({
+      units: args.units,
+      buyerAssets: args.buyerAssets,
+      sellerAssets: args.sellerAssets,
+      buyerPendingFeeIncrease: args.buyerPendingFeeIncrease,
+      timestamp: interpolateTimestamp(Number(blockNumber), from, to),
+    });
+  }
+  const ids = Object.keys(takesById);
+  if (!ids.length) return [];
+
+  const calls = ids.map((id) => ({ target, params: [id] }));
+  const [markets, states] = await Promise.all(
+    [ABI.toMarket, ABI.marketState].map((abi) =>
+      sdk.api.abi.multiCall({ abi, calls, chain, permitFailure: true })
+    )
+  );
+
+  const addresses = new Set();
+  for (const { output } of markets.output) {
+    if (!output) continue;
+    addresses.add(output.loanToken.toLowerCase());
+    output.collateralParams.forEach((c) =>
+      addresses.add(c.token.toLowerCase())
+    );
+  }
+  const coins = await utils.getPriceApiCoins(
+    [...addresses].map((a) => `${chain}:${a}`)
+  );
+  const tokens = {};
+  for (const [key, { symbol, decimals, price }] of Object.entries(coins)) {
+    tokens[key.split(':')[1].toLowerCase()] = { symbol, decimals, price };
+  }
+
+  return ids
+    .map((id, i) => {
+      const market = markets.output[i].output;
+      const state = states.output[i].output;
+      if (!market || !state) return null;
+      const minUnits = minTakeUnits(tokens[market.loanToken.toLowerCase()]);
+      if (minUnits === null) return null;
+      const maturity = Number(market.maturity);
+      return buildPool({
+        chain,
+        id,
+        loanToken: market.loanToken,
+        maturity,
+        collateralTokens: market.collateralParams.map((c) => c.token),
+        totalUnits: BigInt(state.totalUnits),
+        withdrawable: BigInt(state.withdrawable),
+        lossFactor: BigInt(state.lossFactor),
+        rates: marketRates(takesById[id], maturity, minUnits),
+        tokens,
+        now,
+      });
+    })
+    .filter(Boolean);
+};
+
+const apy = async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const pools = await Promise.all(
+    Object.keys(MIDNIGHT).map((chain) => getChainPools(chain, now))
+  );
+  return pools.flat();
+};
+
+module.exports = {
+  protocolId: '8264',
+  timetravel: false,
+  apy,
+  url: 'https://app.morpho.org',
+};

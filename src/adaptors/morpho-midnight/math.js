@@ -4,6 +4,7 @@
 const YEAR = 365 * 86400;
 const MIN_TTM = 86400; // a one-tick price step hours before maturity annualises to nonsense
 const LOSS_FACTOR_MAX = 2n ** 128n - 1n; // market fully lost to bad debt
+const MIN_TAKE_USD = 1000; // smaller Takes are too noisy to set a market's rate
 
 // Take event of the deployed Midnight contract (18 fields; differs from the public repo's 13-field event)
 const TAKE_EVENT =
@@ -61,6 +62,12 @@ const marketRates = (takes, maturity, minUnits) => {
     apyBaseBorrow: wBorrow ? (wApyBorrow / wBorrow) * 100 : null,
   };
 };
+
+// Smallest Take (in loan token units) that counts for the rate; null when the token cannot be priced.
+const minTakeUnits = (token) =>
+  token?.price > 0 && Number.isInteger(token.decimals)
+    ? BigInt(Math.ceil((MIN_TAKE_USD / token.price) * 10 ** token.decimals))
+    : null;
 
 // One fixed-rate lending pool per live market; null when it should not be listed.
 // tvlUsd is the lenders' credit (totalUnits): Midnight has no idle pool, and supply - borrow would
@@ -126,5 +133,6 @@ module.exports = {
   takeApys,
   interpolateTimestamp,
   marketRates,
+  minTakeUnits,
   buildPool,
 };
