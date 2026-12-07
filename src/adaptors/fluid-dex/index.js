@@ -14,10 +14,12 @@ const DexReservesResolvers = {
   base: '0x41E6055a282F8b7Abdb8D22Bcd85c2A0eE22e38A',
 }
 
-// Same address on every chain; configs carry the revenue cut, pex the Liquidity supply exchange prices.
 const DexResolver = '0x11D80CfF056Cef4F9E6d23da8672fE9873e5cC07';
 const getDexConfigsAbi = 'function getDexConfigs(address dex) view returns (bool isSmartCollateralEnabled, bool isSmartDebtEnabled, uint256 fee, uint256 revenueCut)';
 const getDexPexAbi = 'function getDexPricesAndExchangePrices(address dex) returns (uint256 lastStoredPrice, uint256 centerPrice, uint256 upperRange, uint256 lowerRange, uint256 geometricMean, uint256 supplyToken0ExchangePrice, uint256 borrowToken0ExchangePrice, uint256 supplyToken1ExchangePrice, uint256 borrowToken1ExchangePrice)';
+
+const imaginaryRoot = (r) =>
+  Math.sqrt(Number(r.token0ImaginaryReserves) * Number(r.token1ImaginaryReserves));
 
 const EventSwap = 'event Swap(bool swap0to1, uint256 amountIn, uint256 amountOut, address to)';
 
@@ -47,7 +49,7 @@ function getPoolLink(chain, poolIndex) {
   if (chain === 'polygon') chainId = 137;
   if (chain === 'base') chainId = 8453;
 
-  return `https://fluid.io/stats/${chainId}/dex#${poolIndex}`;
+  return `https://fluid.io/${chainId}/stats/dex?id=${poolIndex}`;
 }
 
 const main = async (unixTimestamp) => {
@@ -78,7 +80,6 @@ const main = async (unixTimestamp) => {
       pexAt(last1DaysBlock),
       pexAt(last7DaysBlock),
     ]);
-    // Liquidity supply interest earned by the DEX's reserves over the window, annualised, in %.
     const supplyApr = (now, then, i, days) =>
       now && then ? (Number(now[`supplyToken${i}ExchangePrice`]) / Number(then[`supplyToken${i}ExchangePrice`]) - 1) * 100 * 365 / days : 0;
 
@@ -105,9 +106,12 @@ const main = async (unixTimestamp) => {
       const token1 = getTokenInfo(chain, pool.token1, symbols[1], decimals[1]);
       const feeRate = Number(pool.fee) / 1e6;
       const config = configs[index];
-      // Debt-only DEXes have no LP supply side.
       const debtOnly = config ? !config.isSmartCollateralEnabled : false;
       const reserves = debtOnly ? pool.debtReserves : pool.collateralReserves;
+      // Fluid splits each swap across the col and debt pools by √(x·y) share; only the col leg's fee reaches LPs.
+      const colRoot = imaginaryRoot(pool.collateralReserves);
+      const debtRoot = config?.isSmartDebtEnabled ? imaginaryRoot(pool.debtReserves) : 0;
+      const colSwapShare = colRoot + debtRoot > 0 ? colRoot / (colRoot + debtRoot) : 1;
 
       allTokens[token0.address] = token0;
       allTokens[token1.address] = token1;
@@ -117,8 +121,7 @@ const main = async (unixTimestamp) => {
         token1,
         feeRate,
         debtOnly,
-        // LPs keep the fee net of the protocol's revenue cut (a percent).
-        lpFeeShare: config ? 1 - Number(config.revenueCut) / 100 : 1,
+        lpFeeShare: (config ? 1 - Number(config.revenueCut) / 100 : 1) * colSwapShare,
         reserve0: Number(reserves.token0RealReserves),
         reserve1: Number(reserves.token1RealReserves),
         apr1d: [supplyApr(pexNow[index], pex1d[index], 0, 1), supplyApr(pexNow[index], pex1d[index], 1, 1)],
@@ -195,7 +198,7 @@ const main = async (unixTimestamp) => {
     for (const p of Object.values(allDexPools).filter(pool => pool.tvlUsd > 0)) {
       const feeUsd = p.volumeUsd1d * p.feeRate * p.lpFeeShare;
       const feeUsd7d = p.volumeUsd7d * p.feeRate * p.lpFeeShare;
-      // ponytail: weights each token's supply APR by today's reserve mix; average the window's mix if 7d drifts.
+      // ponytail: today's reserves weight the supply APR mix and the col/debt swap split; use window averages if 7d drifts.
       const interest = (apr) => (p.reserveUsd[0] * apr[0] + p.reserveUsd[1] * apr[1]) / p.tvlUsd;
 
       yieldPools.push({
