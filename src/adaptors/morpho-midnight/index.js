@@ -79,6 +79,12 @@ const getChainPools = async (chain, now) => {
   for (const [key, { symbol, decimals, price }] of Object.entries(coins)) {
     tokens[key.split(':')[1].toLowerCase()] = { symbol, decimals, price };
   }
+  // getPriceApiCoins logs a failed request and returns no prices; fail the chain rather than list nothing
+  const loanTokens = markets.output
+    .filter(({ output }) => output)
+    .map(({ output }) => output.loanToken.toLowerCase());
+  if (!loanTokens.some((t) => tokens[t]?.price > 0))
+    throw new Error(`no loan token price on ${chain}`);
 
   return ids
     .map((id, i) => {
