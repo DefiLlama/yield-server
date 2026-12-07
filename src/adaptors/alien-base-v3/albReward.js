@@ -3,17 +3,31 @@ const { getBunniVaultsForPool, getPricePerFullShare, getProtocolFee, getPoolData
 
 const utils = require('../utils');
 const sdk = require('@defillama/sdk');
-const bn = require('bignumber.js');
 const { fetchPoolsFromSubgraph, fetchTokenPricesFromSubgraph } = require('./subgraphCalls');
 
 const ALB = {
   base: '0x1dd2d631c92b1acdfcdd51a0f7145a50130050c4',
 };
 
+// Farm rewards moved off the retired masterchef onto the Distributor. Its poolInfo
+// keeps the old tuple but allocPoint is always 0; the live rate is poolRewardsPerSec.
+const DISTRIBUTOR = '0xe98af15fdc6f64ef81e53e0ae8ac8da31c577fc4';
+const NEW_ALB = '0x1b23704e3f4bc7081fb00cec582183e3fe43cef7';
+
+const payingRate = (rate) => {
+  if (rate === undefined || rate === null) return false;
+  const text = rate.toString();
+  if (text.includes('e') || text.includes('E') || text.includes('.')) return Number(text) > 0;
+  try {
+    return BigInt(text) > 0n;
+  } catch {
+    return false;
+  }
+};
+
 const chainIds = {
   base: {
     id: 8453,
-    mchef: '0x52eaeCAC2402633d98b95213d0b473E069D86590',
     abi: abiMcV3,
   },
 };
@@ -74,6 +88,7 @@ const processPoolInfos = async (poolInfos, volumeUsd7dByPool) => {
 
   const allTokens = [
     ...new Set(pools.map((p) => [p.token0, p.token1]).flat()),
+    ...poolInfos.flatMap((pool) => (pool.rewards?.addresses || []).map((id) => ({ id }))),
   ];
 
   const { albPrice, prices } = await getBaseTokensPrice(allTokens, 'base');
@@ -113,7 +128,9 @@ const processPoolInfos = async (poolInfos, volumeUsd7dByPool) => {
 
     const poolResults = await Promise.all(
       bunniVaults.map(async (bunniVault) => {
-        const matchingPoolInfo = poolInfos.find((info) => info.lpToken === bunniVault.bunniToken);
+        const matchingPoolInfo = poolInfos.find(
+          (info) => info.lpToken?.toLowerCase() === bunniVault.bunniToken?.toLowerCase()
+        );
         const [pricePerShare, totalSupply, reserves] = await Promise.all([
           getPricePerFullShare(bunniVault),
           getTotalSupply(bunniVault.bunniToken, 'base'),
@@ -210,96 +227,73 @@ const processPoolInfos = async (poolInfos, volumeUsd7dByPool) => {
 const getAlbAprs = async (chain, volumeUsd7dByPool = {}) => {
   if (chainIds[chain] === undefined) return [];
 
-  const masterChef = chainIds[chain].mchef;
   const abi = chainIds[chain].abi;
-
   const poolLength = await sdk.api.abi
     .call({
       abi: abi.find((m) => m.name === 'poolLength'),
-      target: masterChef,
+      target: DISTRIBUTOR,
       chain,
     })
-    .then((o) => o.output);
-  const totalAllocPoint = await sdk.api.abi
-    .call({
-      abi: abi.find((m) => m.name === 'totalAllocPoint'),
-      target: masterChef,
-      chain,
-    })
-    .then((o) => o.output);
-  const latestPeriodAlbPerSecond = await sdk.api.abi
-    .call({
-      abi: abi.find((m) => m.name === 'albPerSec'),
-      target: masterChef,
-      chain,
-    })
-    .then((o) => o.output);
+    .then((o) => Number(o.output));
 
-  const albPerSecond = new bn(latestPeriodAlbPerSecond.toString())
-    .div(1e18)
-    // .div(1e12)
-    .toString();
+  // Pid 0 is a real farm here. The old masterchef skip does not apply: that pid was ALB
+  // staking, and on the Distributor it is the full-range ALB/WETH vault.
+  const pids = Array.from({ length: poolLength }, (_, i) => i);
+  if (pids.length === 0) return processPoolInfos([], volumeUsd7dByPool);
 
-    const poolInfoCalls = Array.from({ length: +poolLength })
-    .map((_, i) => i)
-    .filter((i) => i !== 0)
-    .map((i) => {
-      return {
-        target: masterChef,
-        params: i,
-      };
-    });
-  
-  const poolInfos = await sdk.api.abi
-    .multiCall({
+  const calls = pids.map((pid) => ({ target: DISTRIBUTOR, params: [pid] }));
+  const [poolInfo, poolRewards] = await Promise.all([
+    sdk.api.abi.multiCall({
       abi: abi.find((m) => m.name === 'poolInfo'),
-      calls: poolInfoCalls,
+      calls,
       chain,
-    })
-    .then((o) =>
-      o.output
-        .map((r, index) => ({
-          ...r.output,
-          pid: index + 1,
-        }))
-        .filter((r) => r.allocPoint !== '0' && r.totalLiquidity !== '0')
-    );
-  
-  const validPIDs = poolInfos.map((info) => info.pid);
-  
-  const poolRewardsCalls = validPIDs.map((pid) => ({
-    target: masterChef,
-    params: pid,
-  }));
-  
-  const poolRewards = await sdk.api.abi.multiCall({
-    abi: abi.find((m) => m.name === 'poolRewardsPerSec'),
-    calls: poolRewardsCalls,
-    chain,
-  });
-  
-  const mergedPools = poolInfos.map((info, index) => {
-    const rewards = poolRewards.output[index].output;
-  
-    return {
-      ...info,
-      rewards: {
-        addresses: rewards.addresses,
-        symbols: rewards.symbols,
-        decimals: rewards.decimals,
-        rewardsPerSec: rewards.rewardsPerSec,
-      },
-    };
-  });
-  
-  const processedInfo = await processPoolInfos(mergedPools, volumeUsd7dByPool);
+    }),
+    sdk.api.abi.multiCall({
+      abi: abi.find((m) => m.name === 'poolRewardsPerSec'),
+      calls,
+      chain,
+    }),
+  ]);
 
-  return processedInfo;
+  // One stake token can have more than one pool. Sum the streams that are actually paying.
+  const byToken = new Map();
+  pids.forEach((pid, index) => {
+    const info = poolInfo.output[index]?.output;
+    const rewards = poolRewards.output[index]?.output;
+    if (!info?.lpToken || !rewards?.addresses?.length) return;
+
+    const live = rewards.addresses
+      .map((address, i) => ({
+        address,
+        symbol: rewards.symbols?.[i],
+        decimals: rewards.decimals?.[i],
+        rate: rewards.rewardsPerSec?.[i],
+      }))
+      .filter((reward) => payingRate(reward.rate));
+    if (!live.length) return;
+
+    const key = info.lpToken.toLowerCase();
+    const existing = byToken.get(key) || {
+      lpToken: info.lpToken,
+      pid,
+      rewards: { addresses: [], symbols: [], decimals: [], rewardsPerSec: [] },
+    };
+    for (const reward of live) {
+      existing.rewards.addresses.push(reward.address);
+      existing.rewards.symbols.push(reward.symbol);
+      existing.rewards.decimals.push(reward.decimals);
+      existing.rewards.rewardsPerSec.push(reward.rate);
+    }
+    byToken.set(key, existing);
+  });
+
+  return processPoolInfos([...byToken.values()], volumeUsd7dByPool);
 };
 
 const getBaseTokensPrice = async (allTokens, chain) => {
   const priceKeys = {
-    alb: '0x1dd2d631c92b1acdfcdd51a0f7145a50130050c4',
+    alb: ALB.base,
+    albNew: NEW_ALB,
   };
 
   const tokenIds = [
