@@ -15,19 +15,20 @@ const isRateTake = ({ units, buyerAssets }) =>
   buyerAssets > 0n && buyerAssets < units;
 
 // Lender and borrower APY (fractions) of one Take held to maturity; null if it carries no rate.
+// A deep discount close to maturity can annualise past Number.MAX_VALUE; such a rate is dropped.
 const takeApys = (take, maturity) => {
   const ttm = maturity - take.timestamp;
   if (!isRateTake(take) || ttm < MIN_TTM) return null;
   const payoff = take.units - take.buyerPendingFeeIncrease;
   if (payoff <= 0n) return null;
   const annualise = (ratio) => Math.pow(ratio, YEAR / ttm) - 1;
-  return {
-    apy: annualise(Number(payoff) / Number(take.buyerAssets)),
-    apyBorrow:
-      take.sellerAssets > 0n
-        ? annualise(Number(take.units) / Number(take.sellerAssets))
-        : null,
-  };
+  const apy = annualise(Number(payoff) / Number(take.buyerAssets));
+  if (!Number.isFinite(apy)) return null;
+  const apyBorrow =
+    take.sellerAssets > 0n
+      ? annualise(Number(take.units) / Number(take.sellerAssets))
+      : null;
+  return { apy, apyBorrow: Number.isFinite(apyBorrow) ? apyBorrow : null };
 };
 
 // Fallback when an RPC returns logs without blockTimestamp: place a block in time between two blocks of known time.
