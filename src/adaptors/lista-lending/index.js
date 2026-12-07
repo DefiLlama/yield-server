@@ -1,11 +1,12 @@
 const axios = require('axios');
 
 const API_URL = 'https://api.lista.org/api/moolah/vault/list';
-const CHAINS = ['bsc', 'ethereum'];
+const CHAINS = ['bsc', 'ethereum', 'robinhood'];
 const LISTA_TOKEN = '0xFceB31A79F71AC9CBDCF853519c1b12D379EdC46';
 const LISTA_REWARD_TOKEN = {
   bsc: LISTA_TOKEN,
   ethereum: 'coingecko:lista',
+  robinhood: 'coingecko:lista',
 };
 
 const apy = async () => {
