@@ -100,7 +100,12 @@ async function apy() {
       const apiPool = pharaohPools.find(p => p.id.toLowerCase() === poolAddress);
       if (apiPool && apiPool.recommendedRanges) {
         if (tickSpacing === 1 || tickSpacing === 5) {
-          const wideRange = apiPool.recommendedRanges.find(range => range.name === 'Wide');
+          // On tickSpacing 1 pools the API sizes 'Wide' in ticks (3 ticks), not in % of price,
+          // so fall back to the widest %-based range there.
+          const pctRanges = apiPool.recommendedRanges.filter(range => range.unit === 'pct');
+          const wideRange =
+            pctRanges.find(range => range.name === 'Wide') ||
+            pctRanges.reduce((widest, range) => (!widest || range.value > widest.value ? range : widest), null);
           apyReward = wideRange ? wideRange.lpApr : apiData.lpApr || 0;
         } else {
           const narrowRange = apiPool.recommendedRanges.find(range => range.name === 'Narrow');
