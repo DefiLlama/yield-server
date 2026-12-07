@@ -47,6 +47,7 @@ const getChainPools = async (chain, now) => {
       buyerAssets: args.buyerAssets,
       sellerAssets: args.sellerAssets,
       buyerPendingFeeIncrease: args.buyerPendingFeeIncrease,
+      totalUnitsDelta: args.totalUnitsDelta,
       timestamp: logTimestamp(log, from, to),
     });
   }

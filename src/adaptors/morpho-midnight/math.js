@@ -15,6 +15,8 @@ const isRateTake = ({ units, buyerAssets }) =>
   buyerAssets > 0n && buyerAssets < units;
 
 // Lender and borrower APY (fractions) of one Take held to maturity; null if it carries no rate.
+// Only a Take that minted credit units (totalUnitsDelta > 0) has a borrower: 0 is one lender selling to another,
+// < 0 a borrower buying credit back.
 // A deep discount close to maturity can annualise past Number.MAX_VALUE; such a rate is dropped.
 const takeApys = (take, maturity) => {
   const ttm = maturity - take.timestamp;
@@ -25,7 +27,7 @@ const takeApys = (take, maturity) => {
   const apy = annualise(Number(payoff) / Number(take.buyerAssets));
   if (!Number.isFinite(apy)) return null;
   const apyBorrow =
-    take.sellerAssets > 0n
+    take.totalUnitsDelta > 0n && take.sellerAssets > 0n
       ? annualise(Number(take.units) / Number(take.sellerAssets))
       : null;
   return { apy, apyBorrow: Number.isFinite(apyBorrow) ? apyBorrow : null };
