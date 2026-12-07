@@ -42,13 +42,16 @@ const getChainPools = async (chain, now) => {
   const takesById = {};
   for (const log of logs) {
     const { args } = log;
+    // fromBlock is only near the cutoff, so drop the Takes it lets in from before it
+    const timestamp = logTimestamp(log, from, to);
+    if (timestamp < from.timestamp) continue;
     (takesById[args.id_] ??= []).push({
       units: args.units,
       buyerAssets: args.buyerAssets,
       sellerAssets: args.sellerAssets,
       buyerPendingFeeIncrease: args.buyerPendingFeeIncrease,
       totalUnitsDelta: args.totalUnitsDelta,
-      timestamp: logTimestamp(log, from, to),
+      timestamp,
     });
   }
   const ids = Object.keys(takesById);
