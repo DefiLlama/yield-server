@@ -3,6 +3,7 @@
 
 const YEAR = 365 * 86400;
 const MIN_TTM = 86400; // a one-tick price step hours before maturity annualises to nonsense
+const LOSS_FACTOR_MAX = 2n ** 128n - 1n; // market fully lost to bad debt
 
 // Take event of the deployed Midnight contract (18 fields; differs from the public repo's 13-field event)
 const TAKE_EVENT =
@@ -61,10 +62,69 @@ const marketRates = (takes, maturity, minUnits) => {
   };
 };
 
+// One fixed-rate lending pool per live market; null when it should not be listed.
+// tvlUsd is the lenders' credit (totalUnits): Midnight has no idle pool, and supply - borrow would
+// be ~0 on most markets and jump on every early repayment.
+const buildPool = ({
+  chain,
+  id,
+  loanToken,
+  maturity,
+  collateralTokens,
+  totalUnits,
+  withdrawable,
+  lossFactor,
+  rates,
+  tokens,
+  now,
+}) => {
+  const loan = tokens[loanToken.toLowerCase()];
+  if (
+    maturity <= now ||
+    lossFactor === LOSS_FACTOR_MAX ||
+    totalUnits === 0n ||
+    !rates ||
+    !loan ||
+    !Number.isFinite(loan.price) ||
+    !Number.isInteger(loan.decimals)
+  )
+    return null;
+  const toUsd = (units) => (Number(units) / 10 ** loan.decimals) * loan.price;
+  const owed = totalUnits > withdrawable ? totalUnits - withdrawable : 0n;
+  const maturityIso = new Date(maturity * 1000).toISOString();
+  const collateral = collateralTokens
+    .filter((t) => t.toLowerCase() !== loanToken.toLowerCase())
+    .map((t) => tokens[t.toLowerCase()]?.symbol)
+    .filter(Boolean);
+  const tvlUsd = toUsd(totalUnits);
+  return {
+    pool: `${id.toLowerCase()}-${chain}`,
+    chain,
+    project: 'morpho-midnight',
+    symbol: loan.symbol,
+    tvlUsd,
+    apyBase: rates.apyBase,
+    ...(rates.apyBaseBorrow !== null && { apyBaseBorrow: rates.apyBaseBorrow }),
+    underlyingTokens: [loanToken],
+    poolMeta: [
+      `Fixed Lend Maturing On ${maturityIso.slice(0, 10)}`,
+      collateral.join(' / '),
+    ]
+      .filter(Boolean)
+      .join(' · '),
+    maturity: maturityIso,
+    isFixedRate: true,
+    totalSupplyUsd: tvlUsd,
+    totalBorrowUsd: toUsd(owed),
+    url: 'https://app.morpho.org',
+  };
+};
+
 module.exports = {
   TAKE_EVENT,
   isRateTake,
   takeApys,
   interpolateTimestamp,
   marketRates,
+  buildPool,
 };
