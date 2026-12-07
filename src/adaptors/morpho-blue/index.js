@@ -18,7 +18,8 @@ const CHAINS = {
   stable: 988,
   tempo: 4217,
   robinhood: 4663,
-  arc: 5042
+  arc: 5042,
+  xlayer: 196
 };
 
 // Maps chain keys to URL slugs used by app.morpho.org
