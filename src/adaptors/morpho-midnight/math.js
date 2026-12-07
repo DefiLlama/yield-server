@@ -120,6 +120,7 @@ const buildPool = ({
     apyBase: rates.apyBase,
     ...(rates.apyBaseBorrow !== null && { apyBaseBorrow: rates.apyBaseBorrow }),
     underlyingTokens: [loanToken],
+    token: null, // credit units live inside Midnight; without this the market id would be read as a token address
     poolMeta: [
       `Fixed Lend Maturing On ${maturityIso.slice(0, 10)}`,
       collateral.join(' / '),
