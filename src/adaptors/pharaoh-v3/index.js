@@ -101,11 +101,11 @@ async function apy() {
       if (apiPool && apiPool.recommendedRanges) {
         if (tickSpacing === 1 || tickSpacing === 5) {
           // On tickSpacing 1 pools the API sizes 'Wide' in ticks (3 ticks), not in % of price,
-          // so fall back to the widest %-based range there.
-          const pctRanges = apiPool.recommendedRanges.filter(range => range.unit === 'pct');
+          // so use the widest range there (the one covering the most liquidity).
+          const ranges = apiPool.recommendedRanges;
           const wideRange =
-            pctRanges.find(range => range.name === 'Wide') ||
-            pctRanges.reduce((widest, range) => (!widest || range.value > widest.value ? range : widest), null);
+            ranges.find(range => range.name === 'Wide' && range.unit === 'pct') ||
+            ranges.reduce((widest, range) => (!widest || range.liquidityUsd > widest.liquidityUsd ? range : widest), null);
           apyReward = wideRange ? wideRange.lpApr : apiData.lpApr || 0;
         } else {
           const narrowRange = apiPool.recommendedRanges.find(range => range.name === 'Narrow');
