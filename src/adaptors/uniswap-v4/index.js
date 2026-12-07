@@ -1302,11 +1302,10 @@ const onchainDayYield = (pool, totals, fullDay) => {
   return { volumeUsd1d, apyBase };
 };
 
-// the scan reads every Initialize log since the chain's first v4 block over
-// rpc: robinhood is a v4-only chain in the sdk's indexer, and serverless.yml
-// passes only the v2 indexer settings. main awaits every chain together and
-// triggerAdaptor stops at 900 s, so past this limit the chain is left out of
-// that run and the scan stops starting ranges
+// the scan reads every Initialize log since the chain's first v4 block, from
+// the sdk's v4 indexer where its settings are set and over rpc otherwise.
+// main awaits every chain together, so past this limit the chain is left out
+// of that run and the scan stops starting ranges
 const ONCHAIN_TIME_LIMIT_MS = 600 * 1000;
 
 const topLvlOnchain = async (
