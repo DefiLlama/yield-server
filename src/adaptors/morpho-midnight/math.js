@@ -30,7 +30,7 @@ const takeApys = (take, maturity) => {
   };
 };
 
-// getEventLogs gives block numbers only: place a block in time between two blocks of known time.
+// Not every RPC returns blockTimestamp with logs: place a block in time between two blocks of known time.
 const interpolateTimestamp = (block, from, to) =>
   Math.round(
     from.timestamp +
