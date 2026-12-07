@@ -56,6 +56,30 @@ const vaults = [
     ],
     url: 'https://app.veda.tech/vaults/usd-vault',
   },
+  ...[
+    ['Balanced Yield USDC', 'balancedUSDC', '0xcaae49fb7f74cCFBE8A05E6104b01c097a78789f'],
+    ['Boosted Yield USDC', 'boostedUSDC', '0xDbD87325D7b1189Dcc9255c4926076fF4a96A271'],
+    ['Advanced Strategies USDC', 'sentoraUSDC', '0x9761DDF8e79930b334f1Be1BD93aBE3695061CcA'],
+  ].map(([name, symbol, vault]) => ({
+    name,
+    symbol,
+    vault,
+    chain: 'ink',
+    decimals: 6,
+    underlyingTokens: ['0x2D270e6886d130D724215A266106e6832161EAEd'],
+    poolMeta: `Kraken DeFi Earn ${name}`,
+    url: 'https://www.kraken.com/defi-earn',
+  })),
+  {
+    name: 'Advanced Strategies BTC',
+    symbol: 'sentoraBTC',
+    vault: '0x7Dee0120739b7ec048B469939EFB178ADbbB19B2',
+    chain: 'ink',
+    decimals: 8,
+    underlyingTokens: ['0x73E0C0d45E048D25Fc26Fa3159b0aA04BfA4Db98'],
+    poolMeta: 'Kraken DeFi Earn Advanced Strategies BTC',
+    url: 'https://www.kraken.com/defi-earn',
+  },
 ];
 
 const SECONDS_PER_DAY = 86400;
@@ -185,10 +209,12 @@ const getApyFromApi = async (apiUrl) => {
 
 const apy = async () => {
   const now = Math.floor(Date.now() / 1000);
-  const [block1d, block7d] = await Promise.all([
-    getBlock(now - SECONDS_PER_DAY),
-    getBlock(now - 7 * SECONDS_PER_DAY),
-  ]);
+  const blocksByChain = {};
+  const getBlocks = (chain) =>
+    (blocksByChain[chain] ??= Promise.all([
+      getBlock(now - SECONDS_PER_DAY, chain),
+      getBlock(now - 7 * SECONDS_PER_DAY, chain),
+    ]));
 
   const pools = [];
 
@@ -211,13 +237,14 @@ const apy = async () => {
         apyBase7d = apiApy?.apyBase7d || 0;
       } else {
         // Calculate APY from on-chain rate changes (skip if blocks unavailable)
+        const [block1d, block7d] = await getBlocks(vault.chain);
         const [rate1d, rate7d] = await Promise.all([
           block1d ? getRate(accountant, vault.chain, block1d) : null,
           block7d ? getRate(accountant, vault.chain, block7d) : null,
         ]);
         const apr1d = calculateApr(currentRate, rate1d, 1);
         const apr7d = calculateApr(currentRate, rate7d, 7);
-        apyBase = apr1d || apr7d || 0;
+        apyBase = apr7d || apr1d || 0;
         apyBase7d = apr7d || 0;
       }
 
@@ -231,6 +258,7 @@ const apy = async () => {
         apyBase,
         apyBase7d,
         underlyingTokens: vault.underlyingTokens,
+        poolMeta: vault.poolMeta,
         url: vault.url,
       });
     } catch (e) {
