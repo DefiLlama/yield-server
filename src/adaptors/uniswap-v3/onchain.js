@@ -29,20 +29,17 @@ const chains = {
   bob: {
     factory: '0xcb2436774C3e191c85056d248EF4260ce5f27A9D',
     fromBlock: 5188280,
-    blockTime: 2,
     ui: 'oku',
   },
   monad: {
     factory: '0x204faca1764b154221e35c0d20abb3c525710498',
     fromBlock: 29255827,
-    blockTime: 0.4,
     ui: 'uniswap',
   },
   // Robinhood Chain has 450k+ pools, nearly all launchpad token/WETH, so the PoolCreated scan used for
   // the other chains does not finish. Pools are looked up with getPool instead: each of Robinhood's
-  // stock tokens against WETH and USDG at every fee tier. Blocks come about every 0.1s and not at a
-  // fixed pace, so the 24h window starts at the block found by timestamp, and the Swap logs of all
-  // pools are read in one batched call.
+  // stock tokens against WETH and USDG at every fee tier, and the Swap logs of all pools are read in
+  // one batched call.
   robinhood: {
     factory: '0x1f7d7550B1b028f7571E69A784071F0205FD2EfA',
     getPairs: () =>
@@ -291,11 +288,11 @@ const getPools = async (chain) => {
     ];
   });
 
-  const fromBlock = config.blockTime
-    ? currentBlock.number - (24 * 3600) / config.blockTime
-    : (
-        await utils.getBlocksByTime([currentBlock.timestamp - 24 * 3600], chain)
-      )[0];
+  // block pace varies, so the 24h window starts at the block found by timestamp
+  const [fromBlock] = await utils.getBlocksByTime(
+    [currentBlock.timestamp - 24 * 3600],
+    chain
+  );
 
   const toPool = (pool, swapLogs) => {
     const totals = sumSwapUsd(swapLogs, pool, tokenDecimals, prices);
@@ -310,7 +307,7 @@ const getPools = async (chain) => {
       poolMeta,
       symbol: [tokenSymbols[pool.token0], tokenSymbols[pool.token1]].join('-'),
       tvlUsd: pool.tvl.toNumber(),
-      apyBase: utils.aprToApy(apr.toNumber()),
+      apyBase: apr.toNumber(),
       underlyingTokens: [pool.token0, pool.token1],
       url: POOL_URLS[config.ui](chain, pool),
       volumeUsd1d: totals.volumeUsd.toNumber(),
