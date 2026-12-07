@@ -14,6 +14,11 @@ const DexReservesResolvers = {
   base: '0x41E6055a282F8b7Abdb8D22Bcd85c2A0eE22e38A',
 }
 
+// Same address on every chain; configs carry the revenue cut, pex the Liquidity supply exchange prices.
+const DexResolver = '0x11D80CfF056Cef4F9E6d23da8672fE9873e5cC07';
+const getDexConfigsAbi = 'function getDexConfigs(address dex) view returns (bool isSmartCollateralEnabled, bool isSmartDebtEnabled, uint256 fee, uint256 revenueCut)';
+const getDexPexAbi = 'function getDexPricesAndExchangePrices(address dex) returns (uint256 lastStoredPrice, uint256 centerPrice, uint256 upperRange, uint256 lowerRange, uint256 geometricMean, uint256 supplyToken0ExchangePrice, uint256 borrowToken0ExchangePrice, uint256 supplyToken1ExchangePrice, uint256 borrowToken1ExchangePrice)';
+
 const EventSwap = 'event Swap(bool swap0to1, uint256 amountIn, uint256 amountOut, address to)';
 
 function formatAddress(address) {
@@ -64,9 +69,22 @@ const main = async (unixTimestamp) => {
       abi: abis.find(item => item.name === 'getAllPoolsReserves'),
     }))
 
+    const dexes = rawPoolReserves.map((pool) => pool.pool);
+    const pexAt = (block) =>
+      sdk.api2.abi.multiCall({ chain, target: DexResolver, abi: getDexPexAbi, calls: dexes, block, permitFailure: true });
+    const [configs, pexNow, pex1d, pex7d] = await Promise.all([
+      sdk.api2.abi.multiCall({ chain, target: DexResolver, abi: getDexConfigsAbi, calls: dexes, permitFailure: true }),
+      pexAt(currentBlock),
+      pexAt(last1DaysBlock),
+      pexAt(last7DaysBlock),
+    ]);
+    // Liquidity supply interest earned by the DEX's reserves over the window, annualised, in %.
+    const supplyApr = (now, then, i, days) =>
+      now && then ? (Number(now[`supplyToken${i}ExchangePrice`]) / Number(then[`supplyToken${i}ExchangePrice`]) - 1) * 100 * 365 / days : 0;
+
     const allTokens = {};
     const allDexPools = {};
-    for (const pool of rawPoolReserves) {
+    for (const [index, pool] of rawPoolReserves.entries()) {
       const [symbols, decimals] = await Promise.all([
         sdk.api2.abi.multiCall({
           chain: chain,
@@ -86,6 +104,10 @@ const main = async (unixTimestamp) => {
       const token0 = getTokenInfo(chain, pool.token0, symbols[0], decimals[0]);
       const token1 = getTokenInfo(chain, pool.token1, symbols[1], decimals[1]);
       const feeRate = Number(pool.fee) / 1e6;
+      const config = configs[index];
+      // Debt-only DEXes have no LP supply side.
+      const debtOnly = config ? !config.isSmartCollateralEnabled : false;
+      const reserves = debtOnly ? pool.debtReserves : pool.collateralReserves;
 
       allTokens[token0.address] = token0;
       allTokens[token1.address] = token1;
@@ -94,8 +116,13 @@ const main = async (unixTimestamp) => {
         token0,
         token1,
         feeRate,
-        reserve0: Number(pool.collateralReserves.token0RealReserves) + Number(pool.debtReserves.token0RealReserves),
-        reserve1: Number(pool.collateralReserves.token1RealReserves) + Number(pool.debtReserves.token1RealReserves),
+        debtOnly,
+        // LPs keep the fee net of the protocol's revenue cut (a percent).
+        lpFeeShare: config ? 1 - Number(config.revenueCut) / 100 : 1,
+        reserve0: Number(reserves.token0RealReserves),
+        reserve1: Number(reserves.token1RealReserves),
+        apr1d: [supplyApr(pexNow[index], pex1d[index], 0, 1), supplyApr(pexNow[index], pex1d[index], 1, 1)],
+        apr7d: [supplyApr(pexNow[index], pex7d[index], 0, 7), supplyApr(pexNow[index], pex7d[index], 1, 7)],
 
         // will fill below
         tvlUsd: 0,
@@ -119,6 +146,7 @@ const main = async (unixTimestamp) => {
 
       // update pool tvl USD
       allDexPools[address].tvlUsd = token0Reserve + token1Reserve;
+      allDexPools[address].reserveUsd = [token0Reserve, token1Reserve];
     }
 
     const iface = new ethers.utils.Interface([EventSwap])
@@ -165,8 +193,10 @@ const main = async (unixTimestamp) => {
     }
 
     for (const p of Object.values(allDexPools).filter(pool => pool.tvlUsd > 0)) {
-      const feeUsd = p.volumeUsd1d * p.feeRate;
-      const feeUsd7d = p.volumeUsd7d * p.feeRate;
+      const feeUsd = p.volumeUsd1d * p.feeRate * p.lpFeeShare;
+      const feeUsd7d = p.volumeUsd7d * p.feeRate * p.lpFeeShare;
+      // ponytail: weights each token's supply APR by today's reserve mix; average the window's mix if 7d drifts.
+      const interest = (apr) => (p.reserveUsd[0] * apr[0] + p.reserveUsd[1] * apr[1]) / p.tvlUsd;
 
       yieldPools.push({
         chain: utils.formatChain(chain),
@@ -175,8 +205,9 @@ const main = async (unixTimestamp) => {
         symbol: `${p.token0.symbol}-${p.token1.symbol}`,
         underlyingTokens: [p.token0.address, p.token1.address],
         tvlUsd: p.tvlUsd,
-        apyBase: feeUsd * 100 * 365 / p.tvlUsd,
-        apyBase7d: feeUsd7d * 100 * 365 / 7 / p.tvlUsd,
+        apyBase: p.debtOnly ? 0 : feeUsd * 100 * 365 / p.tvlUsd + interest(p.apr1d),
+        apyBase7d: p.debtOnly ? 0 : feeUsd7d * 100 * 365 / 7 / p.tvlUsd + interest(p.apr7d),
+        ...(p.debtOnly && { borrowMarketOnly: true }),
         volumeUsd1d: p.volumeUsd1d,
         volumeUsd7d: p.volumeUsd7d,
         url: getPoolLink(chain, Object.keys(allDexPools).indexOf(p.pool) + 1),
