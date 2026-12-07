@@ -101,12 +101,21 @@ const getChainPools = async (chain, now) => {
     .filter(Boolean);
 };
 
+// A failing chain is logged and skipped so it does not discard the other chain's pools; all failing throws.
 const apy = async () => {
   const now = Math.floor(Date.now() / 1000);
-  const pools = await Promise.all(
-    Object.keys(MIDNIGHT).map((chain) => getChainPools(chain, now))
+  const chains = Object.keys(MIDNIGHT);
+  const results = await Promise.allSettled(
+    chains.map((chain) => getChainPools(chain, now))
   );
-  return pools.flat();
+  results.forEach((r, i) => {
+    if (r.status === 'rejected')
+      console.error(
+        `morpho-midnight: skipping ${chains[i]}: ${r.reason?.message}`
+      );
+  });
+  if (results.every((r) => r.status === 'rejected')) throw results[0].reason;
+  return results.flatMap((r) => (r.status === 'fulfilled' ? r.value : []));
 };
 
 module.exports = {
