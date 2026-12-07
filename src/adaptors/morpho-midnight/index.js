@@ -25,8 +25,10 @@ const ABI = {
 
 const getChainPools = async (chain, now) => {
   const target = MIDNIGHT[chain];
-  const [fromBlock] = await utils.getBlocksByTime([now - WINDOW], chain);
-  const head = await sdk.api.util.getLatestBlock(chain);
+  const [[fromBlock], head] = await Promise.all([
+    utils.getBlocksByTime([now - WINDOW], chain),
+    sdk.api.util.getLatestBlock(chain),
+  ]);
   const from = { block: fromBlock, timestamp: now - WINDOW };
   const to = { block: head.number, timestamp: head.timestamp };
 
