@@ -880,11 +880,16 @@ const fetchSwapTotals = async (
       clientStreaming: true,
       ...(poolId && { extraTopics: [poolId] }),
     });
-  // a pool whose request fails is left out of the totals, which its caller
-  // reads as missing logs, rather than discarding the pools that answered
+  // each pool whose request answers has totals, zero when it had no swaps; a
+  // pool whose request fails has none, which its caller reads as missing logs,
+  // rather than discarding the pools that answered
+  const answered = [];
   const logs = poolIds
     ? (await Promise.allSettled(poolIds.map(getSwapLogs))).flatMap((r, i) => {
-        if (r.status === 'fulfilled') return r.value;
+        if (r.status === 'fulfilled') {
+          answered.push(poolIds[i].toLowerCase());
+          return r.value;
+        }
         console.error(
           `uniswap-v4: ${chainString} swap logs for ${poolIds[i]}`,
           r.reason?.message ?? r.reason
@@ -894,7 +899,10 @@ const fetchSwapTotals = async (
     : await getSwapLogs();
 
   const seen = new Set();
-  const totalsByPoolId = {};
+  const noSwaps = () => ({ amount0: 0n, amount1: 0n, fees0: 0n, fees1: 0n });
+  const totalsByPoolId = Object.fromEntries(
+    answered.map((poolId) => [poolId, noSwaps()])
+  );
   for (const { transactionHash, logIndex, index, args } of logs) {
     const logKey = `${transactionHash}-${logIndex ?? index}`;
     if (seen.has(logKey)) continue;
@@ -903,12 +911,7 @@ const fetchSwapTotals = async (
     const poolId = args.id.toLowerCase();
     const amount0 = absolute(BigInt(args.amount0));
     const amount1 = absolute(BigInt(args.amount1));
-    const totals = (totalsByPoolId[poolId] ??= {
-      amount0: 0n,
-      amount1: 0n,
-      fees0: 0n,
-      fees1: 0n,
-    });
+    const totals = (totalsByPoolId[poolId] ??= noSwaps());
     totals.amount0 += amount0;
     totals.amount1 += amount1;
     totals.fees0 += (amount0 * BigInt(args.fee)) / 1000000n;
@@ -1264,38 +1267,39 @@ const onchainPools = async (chainString, config, deadline) => {
     pools.map((pool) => pool.id)
   );
 
-  return pools.map((pool) => {
-    const totals = swapTotals[pool.id];
-    // either leg prices a swap; token0 first only because it is arbitrary
-    const toUsd = (raw0, raw1) =>
-      pool.price0 !== undefined
-        ? (Number(raw0) / 10 ** Number(pool.token0.decimals)) * pool.price0
-        : (Number(raw1) / 10 ** Number(pool.token1.decimals)) * pool.price1;
-    const fullDay = initializedBeforeDay(pool.initBlock, firstBlockOfDay);
-    const volumeUsd1d = !fullDay
-      ? undefined
-      : totals
-      ? toUsd(totals.amount0, totals.amount1)
-      : 0;
-    const feeUsd1d = !fullDay
-      ? undefined
-      : lpFeesUsd(
-          totals ? toUsd(totals.fees0, totals.fees1) : 0,
-          volumeUsd1d,
-          pool.protocolFee
-        );
-    const apyBase =
-      feeUsd1d === undefined
-        ? undefined
-        : pool.totalValueLockedUSD > 0 && feeUsd1d > 0
-        ? (feeUsd1d * 365 * 100) / pool.totalValueLockedUSD
-        : 0;
-    return formatPool(chainString, {
+  return pools.map((pool) =>
+    formatPool(chainString, {
       ...pool,
-      apyBase,
-      volumeUsd1d,
-    });
-  });
+      ...onchainDayYield(
+        pool,
+        swapTotals[pool.id],
+        initializedBeforeDay(pool.initBlock, firstBlockOfDay)
+      ),
+    })
+  );
+};
+
+// a pool that did not trade all of the day, or whose swap logs could not be
+// read, has no volume or apy for it rather than 0
+const onchainDayYield = (pool, totals, fullDay) => {
+  if (!fullDay || !totals)
+    return { volumeUsd1d: undefined, apyBase: undefined };
+  // either leg prices a swap; token0 first only because it is arbitrary
+  const toUsd = (raw0, raw1) =>
+    pool.price0 !== undefined
+      ? (Number(raw0) / 10 ** Number(pool.token0.decimals)) * pool.price0
+      : (Number(raw1) / 10 ** Number(pool.token1.decimals)) * pool.price1;
+  const volumeUsd1d = toUsd(totals.amount0, totals.amount1);
+  const feeUsd1d = lpFeesUsd(
+    toUsd(totals.fees0, totals.fees1),
+    volumeUsd1d,
+    pool.protocolFee
+  );
+  const apyBase =
+    pool.totalValueLockedUSD > 0 && feeUsd1d > 0
+      ? (feeUsd1d * 365 * 100) / pool.totalValueLockedUSD
+      : 0;
+  return { volumeUsd1d, apyBase };
 };
 
 // the scan reads every Initialize log since the chain's first v4 block over
