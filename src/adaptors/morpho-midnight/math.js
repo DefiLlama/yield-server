@@ -79,8 +79,7 @@ const minTakeUnits = (token) =>
     : null;
 
 // One fixed-rate lending pool per live market; null when it should not be listed.
-// tvlUsd is the lenders' credit (totalUnits): Midnight has no idle pool, and supply - borrow would
-// be ~0 on most markets and jump on every early repayment.
+// tvlUsd = supply - borrow (credit not lent out); totalSupplyUsd keeps the lenders' full credit.
 const buildPool = ({
   chain,
   id,
@@ -112,13 +111,12 @@ const buildPool = ({
     .filter((t) => t.toLowerCase() !== loanToken.toLowerCase())
     .map((t) => tokens[t.toLowerCase()]?.symbol)
     .filter(Boolean);
-  const tvlUsd = toUsd(totalUnits);
   return {
     pool: `${id.toLowerCase()}-${chain}`,
     chain,
     project: 'morpho-midnight',
     symbol: loan.symbol,
-    tvlUsd,
+    tvlUsd: toUsd(totalUnits - owed),
     apyBase: rates.apyBase,
     ...(rates.apyBaseBorrow !== null && { apyBaseBorrow: rates.apyBaseBorrow }),
     underlyingTokens: [loanToken],
@@ -131,9 +129,9 @@ const buildPool = ({
       .join(' · '),
     maturity: maturityIso,
     isFixedRate: true,
-    totalSupplyUsd: tvlUsd,
+    totalSupplyUsd: toUsd(totalUnits),
     totalBorrowUsd: toUsd(owed),
-    url: 'https://app.morpho.org',
+    url: `https://markets.morpho.org/fixed/${chain}/${id.toLowerCase()}?side=buy`,
   };
 };
 
