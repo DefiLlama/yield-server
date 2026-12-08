@@ -21,8 +21,8 @@ const YEAR = 365 * DAY;
 const MIN_TVL_USD = 1000;
 const LOG_CONCURRENCY = 4;
 
-// Position width (in tick spacings each side of the current tick) that rewards are
-// quoted for. Same widths as aerodrome-slipstream, which Raphael CL is a fork of.
+// Width, in tick spacings, of the position that rewards are quoted for: `w` below the
+// current tick and `w - 1` above it, the same range aerodrome-slipstream uses.
 const TICK_WIDTHS = { 1: 5, 50: 5, 100: 15, 200: 10, 2000: 2 };
 
 const SWAP_EVENT =
@@ -56,6 +56,8 @@ const getPrices = async (tokens) => {
     const r1 = pool.r1 / pool.dec1;
     prices[raph] = prices[weth] * (raphIs0 ? r1 / r0 : r0 / r1);
   }
+  // without a RAPH price every reward would be wrong, so keep the last stored values
+  if (!(prices[raph] > 0)) throw new Error(`${PROJECT}: no RAPH price`);
   return prices;
 };
 
@@ -75,13 +77,14 @@ const getCampaigns = async (now) => {
   return campaigns.filter((c) => Number(c.start) <= now && now < Number(c.end));
 };
 
-// USD value of the in-range staked liquidity if it were all spread over a range around the current price
+// USD value of the in-range staked liquidity if it were all spread over that range
 const getRangeValueUsd = (p) => {
-  const width = (TICK_WIDTHS[p.tickSpacing] ?? 5) * p.tickSpacing;
+  const width = TICK_WIDTHS[p.tickSpacing] ?? 5;
   const sqrtPrice = Number(p.sqrtPriceX96) / 2 ** 96;
-  const ratio = 1.0001 ** (width / 2);
-  const amount0 = (p.stakedLiquidity / sqrtPrice) * (1 - 1 / ratio);
-  const amount1 = p.stakedLiquidity * sqrtPrice * (1 - 1 / ratio);
+  const sqrtLow = 1.0001 ** ((p.tick - width * p.tickSpacing) / 2);
+  const sqrtHigh = 1.0001 ** ((p.tick + (width - 1) * p.tickSpacing) / 2);
+  const amount0 = p.stakedLiquidity * (1 / sqrtPrice - 1 / sqrtHigh);
+  const amount1 = p.stakedLiquidity * (sqrtPrice - sqrtLow);
   return (
     (amount0 / 10 ** p.decimals0) * p.price0 +
     (amount1 / 10 ** p.decimals1) * p.price1
@@ -163,11 +166,13 @@ const apy = async () => {
   ] = await Promise.all([
     multiCall(
       'erc20:balanceOf',
-      pools.map((p, i) => ({ target: token0s[i], params: [p] }))
+      pools.map((p, i) => ({ target: token0s[i], params: [p] })),
+      { permitFailure: true }
     ),
     multiCall(
       'erc20:balanceOf',
-      pools.map((p, i) => ({ target: token1s[i], params: [p] }))
+      pools.map((p, i) => ({ target: token1s[i], params: [p] })),
+      { permitFailure: true }
     ),
     multiCall('erc20:symbol', tokens, { permitFailure: true }),
     multiCall('erc20:decimals', tokens, { permitFailure: true }),
@@ -192,6 +197,17 @@ const apy = async () => {
     .map((pool, i) => {
       const t0 = tokenInfo[token0s[i]];
       const t1 = tokenInfo[token1s[i]];
+      // anyone can create a pool, so skip those whose tokens cannot be read
+      const reads = [
+        balances0[i],
+        balances1[i],
+        t0.symbol,
+        t1.symbol,
+        t0.decimals,
+        t1.decimals,
+      ];
+      if (reads.some((r) => r == null)) return null;
+
       const p = {
         pool,
         token0: token0s[i],
@@ -206,6 +222,7 @@ const apy = async () => {
         unstakedFee: unstakedFees[i] / 1e6,
         stakedLiquidity: Number(stakedLiquidities[i]),
         sqrtPriceX96: slot0s[i].sqrtPriceX96,
+        tick: Number(slot0s[i].tick),
         raphPerSecond: raphPerSecond[gauges[i]] ?? 0,
       };
       p.tvlUsd =
@@ -213,7 +230,7 @@ const apy = async () => {
         (balances1[i] / 10 ** p.decimals1) * p.price1;
       return p;
     })
-    .filter((p) => p.tvlUsd >= MIN_TVL_USD);
+    .filter((p) => p?.tvlUsd >= MIN_TVL_USD);
 
   const [fromBlock] = await utils.getBlocksByTime([now - DAY], CHAIN);
   const toBlock = (await sdk.api.util.getLatestBlock(CHAIN)).number;
@@ -231,8 +248,10 @@ const apy = async () => {
   const result = data.map((p, i) => {
     const volumeUsd1d = volumes[i];
 
-    const rewards = campaigns
-      .filter((c) => c.pool.toLowerCase() === p.pool.toLowerCase())
+    const poolCampaigns = campaigns.filter(
+      (c) => c.pool.toLowerCase() === p.pool.toLowerCase()
+    );
+    const rewards = poolCampaigns
       .map((c) => ({
         token: c.token,
         usdPerSecond:
@@ -257,10 +276,12 @@ const apy = async () => {
     // A staked position gives its swap fees to veRAPH voters and an unstaked one earns
     // no rewards, so the two are never earned together: report fees only where there
     // are no rewards.
-    const apyBase =
-      apyReward > 0
-        ? 0
-        : (volumeUsd1d * p.fee * (1 - p.unstakedFee) * 365 * 100) / p.tvlUsd;
+    const hasRewards =
+      p.stakedLiquidity > 0 &&
+      (p.raphPerSecond > 0 || poolCampaigns.length > 0);
+    const apyBase = hasRewards
+      ? 0
+      : (volumeUsd1d * p.fee * (1 - p.unstakedFee) * 365 * 100) / p.tvlUsd;
 
     return {
       pool: `${p.pool}-${CHAIN}`.toLowerCase(),

@@ -82,6 +82,8 @@ const apy = async () => {
     const r1 = m.r1 / m.dec1;
     prices[raph] = prices[weth] * (raphIs0 ? r1 / r0 : r0 / r1);
   }
+  // without a RAPH price every reward would be wrong, so keep the last stored values
+  if (!(prices[raph] > 0)) throw new Error(`${PROJECT}: no RAPH price`);
 
   const symbolOf = Object.fromEntries(tokens.map((t, i) => [t, symbols[i]]));
   const gaugeInfo = Object.fromEntries(
@@ -112,7 +114,7 @@ const apy = async () => {
         tvlUsd: (m.r0 / m.dec0) * price0 + (m.r1 / m.dec1) * price1,
       };
     })
-    .filter((p) => p.tvlUsd >= MIN_TVL_USD);
+    .filter((p) => symbolOf[p.t0] && symbolOf[p.t1] && p.tvlUsd >= MIN_TVL_USD);
 
   const [fromBlock] = await utils.getBlocksByTime([now - DAY], CHAIN);
   const toBlock = (await sdk.api.util.getLatestBlock(CHAIN)).number;
@@ -144,8 +146,10 @@ const apy = async () => {
 
     // Staked LP gives its swap fees to veRAPH voters and unstaked LP earns no emissions,
     // so the two are never earned together: report fees only where there are no emissions.
-    const apyBase =
-      apyReward > 0 ? 0 : (volumeUsd1d * p.fee * 365 * 100) / p.tvlUsd;
+    const hasRewards = p.raphPerSecond > 0 && stakedUsd > 0;
+    const apyBase = hasRewards
+      ? 0
+      : (volumeUsd1d * p.fee * 365 * 100) / p.tvlUsd;
 
     result.push({
       pool: `${p.pool}-${CHAIN}`.toLowerCase(),
