@@ -22,6 +22,7 @@ const DAYS_PER_YEAR = 365;
 // so the id -> token map is replayed per block across the window. `covToll` (Swap14 w5) is the
 // coverage toll withheld from the gross output, not LP revenue, so it is not counted. v15 adds a
 // swapper-paid anti-MEV bump in the same path: re-check this adapter when v15 ships.
+// Not counted: `LiabilitySwapped` (LP-to-LP swap fees, ColdLP.sol), so apyBase is a slight underestimate.
 //
 // Only Monad (143) has a live pool factory; BNB (56) is a zeroed scaffold and Base/Arc have no
 // pool factory record, so only monad is listed.
@@ -169,12 +170,11 @@ const idMapAt = (legs, retiers, fromBlock) => {
   return maps;
 };
 
-const getFeeRevenue = async (legs, retiers, fromBlock, toBlock) => {
-  const pools = [...new Set(legs.map((leg) => leg.pool))];
-  if (!pools.length || fromBlock >= toBlock) return new Map();
-  // The 7-day window spans the 12-08 v14 upgrade. Pre-upgrade fills emit `Swapped` (tokenOut
-  // address), post-upgrade fills emit `Swap14` (output leg id). The pool address is unchanged and
-  // each fill emits exactly one of the two, so reading both topics counts every fill once.
+// One fetch for the 7-day window serves both the week and the day totals; `getFeeRevenue` filters by block.
+// The 7-day window spans the 12-08 v14 upgrade. Pre-upgrade fills emit `Swapped` (tokenOut
+// address), post-upgrade fills emit `Swap14` (output leg id). The pool address is unchanged and
+// each fill emits exactly one of the two, so reading both topics counts every fill once.
+const getSwapLogs = async (pools, fromBlock, toBlock) => {
   const [v13Logs, v14Logs] = await Promise.all(
     [SWAPPED, SWAP14].map((eventAbi) =>
       sdk.getEventLogs({
@@ -186,16 +186,32 @@ const getFeeRevenue = async (legs, retiers, fromBlock, toBlock) => {
       })
     )
   );
+  return { v13Logs, v14Logs };
+};
+
+const getFeeRevenue = (
+  legs,
+  retiers,
+  { v13Logs, v14Logs },
+  fromBlock,
+  toBlock
+) => {
+  const pools = [...new Set(legs.map((leg) => leg.pool))];
+  if (!pools.length || fromBlock >= toBlock) return new Map();
+  const inRange = (block) => block >= fromBlock && block <= toBlock;
+  const v13InRange = v13Logs.filter((log) => inRange(Number(log.blockNumber)));
   // Replay swaps and retiers in chain order so each Swap14 resolves its output id as of its block.
   const maps = idMapAt(legs, retiers, fromBlock);
   const timeline = [
-    ...v14Logs.map((log) => ({
-      block: Number(log.blockNumber),
-      logIndex: Number(log.logIndex ?? 0),
-      log,
-    })),
+    ...v14Logs
+      .filter((log) => inRange(Number(log.blockNumber)))
+      .map((log) => ({
+        block: Number(log.blockNumber),
+        logIndex: Number(log.logIndex ?? 0),
+        log,
+      })),
     ...retiers
-      .filter((r) => r.block >= fromBlock && r.block <= toBlock)
+      .filter((r) => inRange(r.block))
       .map((retier) => ({
         block: retier.block,
         logIndex: retier.logIndex,
@@ -213,7 +229,7 @@ const getFeeRevenue = async (legs, retiers, fromBlock, toBlock) => {
   const accrued = new Map(); // `${pool}:${tokenOut}` (lowercase) -> BigInt lpFee in token units
   const add = (key, lpFee) =>
     accrued.set(key, (accrued.get(key) ?? 0n) + lpFee);
-  for (const log of v13Logs) {
+  for (const log of v13InRange) {
     const args = log.args ?? log;
     const pool = String(log.address).toLowerCase();
     add(
@@ -277,10 +293,25 @@ const apy = async (timestampArg = null) => {
     blocks.weekStartBlock,
     Number(head.number)
   );
-  const [dayFees, weekFees] = await Promise.all([
-    getFeeRevenue(legs, retiers, blocks.dayStartBlock, blocks.endBlock),
-    getFeeRevenue(legs, retiers, blocks.weekStartBlock, blocks.endBlock),
-  ]);
+  const swapLogs = await getSwapLogs(
+    poolAddresses,
+    blocks.weekStartBlock,
+    blocks.endBlock
+  );
+  const dayFees = getFeeRevenue(
+    legs,
+    retiers,
+    swapLogs,
+    blocks.dayStartBlock,
+    blocks.endBlock
+  );
+  const weekFees = getFeeRevenue(
+    legs,
+    retiers,
+    swapLogs,
+    blocks.weekStartBlock,
+    blocks.endBlock
+  );
 
   const pools = [];
   legs.forEach((leg, i) => {
