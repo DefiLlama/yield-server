@@ -64,6 +64,22 @@ const queryPrior = gql`
   }
 `;
 
+const priorFromDayData = async (url, pools, timestamp) => {
+  const date = Math.floor(timestamp / 86400) * 86400 - 86400;
+  const ids = JSON.stringify(pools.map((p) => p.id));
+  const { poolDayDatas } = await request(
+    url,
+    gql`{ poolDayDatas(first: 1000, where: { date: ${date}, pool_in: ${ids} }) { pool { id } volumeUSD } }`
+  );
+  const dayVolume = Object.fromEntries(
+    poolDayDatas.map((d) => [d.pool.id, Number(d.volumeUSD)])
+  );
+  return pools.map((p) => ({
+    id: p.id,
+    volumeUSD: Number(p.volumeUSD) - (dayVolume[p.id] ?? 0),
+  }));
+};
+
 const topLvl = async (
   chainString,
   url,
@@ -86,7 +102,12 @@ const topLvl = async (
     let queryPriorC = queryPrior;
     let [dataNow, dataPrior, dataPrior7d] = await Promise.all([
       request(url, queryC.replace('<PLACEHOLDER>', block)),
-      request(url, queryPriorC.replace('<PLACEHOLDER>', blockPrior)),
+      request(url, queryPriorC.replace('<PLACEHOLDER>', blockPrior)).catch(
+        (e) => {
+          console.error(`${chainString}: no 1d prior data, using yesterday's poolDayDatas: ${e.message}`);
+          return { pools: null };
+        }
+      ),
       // Base subgraphs prune to under 7 days of history at 0.2s blocks.
       request(url, queryPriorC.replace('<PLACEHOLDER>', blockPrior7d)).catch(
         (e) => {
@@ -96,7 +117,9 @@ const topLvl = async (
       ),
     ]);
     dataNow = dataNow.pools;
-    dataPrior = dataPrior.pools;
+    dataPrior =
+      dataPrior.pools ??
+      (await priorFromDayData(url, dataNow, timestampForBlocks));
     dataPrior7d = dataPrior7d.pools;
 
     const balanceCalls = dataNow.flatMap((pool) => [
