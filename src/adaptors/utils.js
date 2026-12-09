@@ -24,18 +24,15 @@ const getPriceApiUrl = (path) => {
 
 exports.getPriceApiUrl = getPriceApiUrl;
 
+exports.proUrl = require('../utils/llamaApi').proUrl;
+
 exports.getYieldsApiUrl = (path) =>
   `https://pro-api.llama.fi/${process.env.DL_API_KEY}/yields/v2${path}`;
 
-// TODO: temporary cache-bypass on pro requests; remove once coins-api caps
-// staleness (Cache-Control) -- edge colos were replaying expired
-// /prices/current copies. Applied at request time, not in getPriceApiUrl:
-// adapters compose on top of that URL, so a query param baked into it would
-// corrupt their appended paths.
-const withCacheBust = (path) =>
-  process.env.DL_API_KEY
-    ? `${path}${path.includes('?') ? '&' : '?'}cachebust=${Date.now()}`
-    : path;
+// Cache-bypass on pro coins requests (see utils/llamaApi.js). Applied at request
+// time, not in getPriceApiUrl: adapters compose on top of that URL, so a query
+// param baked into it would corrupt their appended paths.
+const { withCacheBust } = require('../utils/llamaApi');
 
 const BLOCK_PATH = /^\/?block\/([^/?]+)\/(\d+)$/;
 

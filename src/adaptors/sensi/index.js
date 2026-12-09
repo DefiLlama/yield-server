@@ -8,7 +8,7 @@ const WBNB = '0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c';
 const SY_pool = async() => {
 
     console.log("running")
-    const TVL = Number(await utils.getData('https://api.llama.fi/tvl/sensi'))
+    const TVL = Number(await utils.getData(utils.proUrl('/api/tvl/sensi')))
     const APY = await utils.getData("https://sensi-autotask-rebalance.sensible-finance.workers.dev/syAPR")
 
     const SY_pool_metrics = {

@@ -2,7 +2,7 @@ const utils = require('../utils');
 
 const poolsFunction = async () => {
   const dataTvl = await utils.getData(
-    'https://api.llama.fi/protocol/frigg.eco'
+    utils.proUrl('/api/protocol/frigg.eco')
   );
 
   const friggPool = {

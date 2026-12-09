@@ -1,5 +1,6 @@
 const axios = require('axios');
 
+const { proUrl } = require('../utils');
 const api = 'https://api.guanaco.fi/v1';
 const day = 86400;
 // Deployment order of the Guanaco covenant variants, in basis points.
@@ -72,7 +73,7 @@ async function volumeInSats(category, feeLevel, end) {
 async function apy() {
   const [markets, history, prices, metadata] = await Promise.all([
     getMarkets(), get(api + '/market-history', { protocol: 'guanaco' }),
-    get('https://coins.llama.fi/prices/current/coingecko:bitcoin-cash'),
+    get(proUrl('/coins/prices/current/coingecko:bitcoin-cash')),
     get('https://guanaco.fi/api/tokens'),
   ]);
   const end = Math.min(history.indexedThrough, history.end);

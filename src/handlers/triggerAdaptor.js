@@ -1,6 +1,7 @@
 const axios = require('axios');
 
 const utils = require('../adaptors/utils');
+const { redactKey } = require('../utils/llamaApi');
 const AppError = require('../utils/appError');
 const exclude = require('../utils/exclude');
 const { derivePoolId } = require('../utils/poolId');
@@ -36,13 +37,15 @@ module.exports.handler = async (event, context) => {
       });
     } catch (err) {
       const finishedAt = new Date();
-      console.log(err);
+      // not the raw error: an axios error carries the request URL, which holds DL_API_KEY
+      const error = formatErrorForStorage(err);
+      console.log(error, redactKey(err?.config?.url ?? ''));
       await recordAdapterStats({
         adapter: body?.adaptor,
         finishedAt,
         durationMs: finishedAt - startedAt,
         status: 'error',
-        error: formatErrorForStorage(err),
+        error,
       });
     }
   }
@@ -73,7 +76,7 @@ const recordAdapterStats = async ({
 
 const formatErrorForStorage = (err) => {
   const message = err?.stack || err?.message || String(err);
-  return message.slice(0, 4000);
+  return redactKey(message).slice(0, 4000);
 };
 
 // func for running adaptor, storing result to db
@@ -85,7 +88,7 @@ const main = async (body) => {
   console.log(data[0]);
 
   const protocolConfig = (
-    await axios.get('https://api.llama.fi/config/yields?a=1')
+    await axios.get(utils.proUrl('/api/config/yields?a=1'))
   ).data.protocols;
   const isLendingProject = ZERO_TVL_CATEGORIES.includes(
     protocolConfig[body.adaptor]?.category

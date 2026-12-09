@@ -37,7 +37,7 @@ async function urmPrice() {
     } catch (e) {}
   }
   const key = `${CHAIN}:${URM}`;
-  const { coins } = await utils.getData(`https://coins.llama.fi/prices/current/${key}`);
+  const { coins } = await utils.getData(utils.proUrl(`/coins/prices/current/${key}`));
   const price = coins?.[key]?.price;
   if (price > 0.5 && price < 1.5) return price;
   throw new Error(`no usable URM price (coins: ${price})`);

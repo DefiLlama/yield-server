@@ -18,7 +18,7 @@ const buildPool = (entry) => {
 
 const topLvl = async () => {
   // using our chain names
-  const chainMapping = await utils.getData('https://api.llama.fi/chains');
+  const chainMapping = await utils.getData(utils.proUrl('/api/chains'));
 
   const url = 'https://cbridge-prod2.celer.app/v1/getLPInfoList';
   let data = (await utils.getData(url)).lp_info;

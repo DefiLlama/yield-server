@@ -33,7 +33,7 @@ const getSymbols = async (mints) => {
   if (!mints.length) return {};
   const keys = mints.map((m) => `solana:${m}`).join(',');
   const res = await utils.getData(
-    `https://coins.llama.fi/prices/current/${keys}`
+    utils.proUrl(`/coins/prices/current/${keys}`)
   );
   return Object.entries((res && res.coins) || {}).reduce((acc, [key, coin]) => {
     if (coin && coin.symbol) acc[key.split(':')[1]] = coin.symbol.toUpperCase();

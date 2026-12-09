@@ -48,7 +48,7 @@ const TWAP_WINDOW = 1800;
 const getPrices = async (api) => {
   const [observation, usdc] = await Promise.all([
     api.call({ abi: ABI.observe, target: POOL, params: [[TWAP_WINDOW, 0]] }),
-    utils.getData(`https://coins.llama.fi/prices/current/${CHAIN}:${USDC}`),
+    utils.getData(utils.proUrl(`/coins/prices/current/${CHAIN}:${USDC}`)),
   ]);
 
   const usdcPrice = Object.values(usdc.coins)[0]?.price;
