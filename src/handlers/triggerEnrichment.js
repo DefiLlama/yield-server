@@ -1,5 +1,5 @@
 const axios = require('axios');
-const { proUrl } = require('../utils/llamaApi');
+const { proUrl, redactKey } = require('../utils/llamaApi');
 const ss = require('simple-statistics');
 
 const utils = require('../utils/s3');
@@ -134,7 +134,7 @@ const main = async () => {
     latestFxRates = fxRates[fxRates.length - 1]?.rates ?? {};
   } catch (err) {
     console.log('could not read fx rates, leaving non-USD pegs unfiltered');
-    console.log(err);
+    console.log(redactKey(err?.message || err));
   }
   const pegTickerOverrides = { peggedREAL: 'BRL' };
   const pegPrice = (pegType) => {

@@ -19,4 +19,10 @@ const proUrl = (path) => {
   return `https://pro-api.llama.fi/${key}${m[1] === 'coins' ? withCacheBust(path) : path}`;
 };
 
-module.exports = { proUrl, withCacheBust };
+// Pro URLs carry DL_API_KEY in the path; strip it from anything logged or stored.
+const redactKey = (text) => {
+  const key = process.env.DL_API_KEY;
+  return key ? String(text).split(key).join('<key>') : String(text);
+};
+
+module.exports = { proUrl, withCacheBust, redactKey };

@@ -1,6 +1,7 @@
 const axios = require('axios');
 
 const utils = require('../adaptors/utils');
+const { redactKey } = require('../utils/llamaApi');
 const AppError = require('../utils/appError');
 const exclude = require('../utils/exclude');
 const { derivePoolId } = require('../utils/poolId');
@@ -36,7 +37,8 @@ module.exports.handler = async (event, context) => {
       });
     } catch (err) {
       const finishedAt = new Date();
-      console.log(err);
+      // not the raw error: an axios error carries the request URL, which holds DL_API_KEY
+      console.log(redactKey(err?.stack || err), redactKey(err?.config?.url ?? ''));
       await recordAdapterStats({
         adapter: body?.adaptor,
         finishedAt,
@@ -73,7 +75,7 @@ const recordAdapterStats = async ({
 
 const formatErrorForStorage = (err) => {
   const message = err?.stack || err?.message || String(err);
-  return message.slice(0, 4000);
+  return redactKey(message).slice(0, 4000);
 };
 
 // func for running adaptor, storing result to db
