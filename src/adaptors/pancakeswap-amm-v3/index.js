@@ -64,19 +64,28 @@ const queryPrior = gql`
   }
 `;
 
-const priorFromDayData = async (url, pools, timestamp) => {
-  const date = Math.floor(timestamp / 86400) * 86400 - 86400;
-  const ids = JSON.stringify(pools.map((p) => p.id));
+const dayVolumes = async (url, ids, date) => {
   const { poolDayDatas } = await request(
     url,
     gql`{ poolDayDatas(first: 1000, where: { date: ${date}, pool_in: ${ids} }) { pool { id } volumeUSD } }`
   );
-  const dayVolume = Object.fromEntries(
+  return Object.fromEntries(
     poolDayDatas.map((d) => [d.pool.id, Number(d.volumeUSD)])
+  );
+};
+
+const priorFromDayData = async (url, pools, timestamp, days) => {
+  const yesterday = Math.floor(timestamp / 86400) * 86400 - 86400;
+  const ids = JSON.stringify(pools.map((p) => p.id));
+  const daily = await Promise.all(
+    [...Array(days).keys()].map((i) =>
+      dayVolumes(url, ids, yesterday - i * 86400)
+    )
   );
   return pools.map((p) => ({
     id: p.id,
-    volumeUSD: Number(p.volumeUSD) - (dayVolume[p.id] ?? 0),
+    volumeUSD:
+      Number(p.volumeUSD) - daily.reduce((sum, d) => sum + (d[p.id] ?? 0), 0),
   }));
 };
 
@@ -111,7 +120,7 @@ const topLvl = async (
       // Base subgraphs prune to under 7 days of history at 0.2s blocks.
       request(url, queryPriorC.replace('<PLACEHOLDER>', blockPrior7d)).catch(
         (e) => {
-          console.error(`${chainString}: no 7d prior data, skipping apyBase7d: ${e.message}`);
+          console.error(`${chainString}: no 7d prior data, using the last 7 days of poolDayDatas: ${e.message}`);
           return { pools: null };
         }
       ),
@@ -119,8 +128,15 @@ const topLvl = async (
     dataNow = dataNow.pools;
     dataPrior =
       dataPrior.pools ??
-      (await priorFromDayData(url, dataNow, timestampForBlocks));
-    dataPrior7d = dataPrior7d.pools;
+      (await priorFromDayData(url, dataNow, timestampForBlocks, 1));
+    dataPrior7d =
+      dataPrior7d.pools ??
+      (await priorFromDayData(url, dataNow, timestampForBlocks, 7).catch(
+        (e) => {
+          console.error(`${chainString}: no 7d poolDayDatas, skipping apyBase7d: ${e.message}`);
+          return null;
+        }
+      ));
 
     const balanceCalls = dataNow.flatMap((pool) => [
       { target: pool.token0.id, params: pool.id },
