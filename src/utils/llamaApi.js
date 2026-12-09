@@ -26,3 +26,17 @@ const redactKey = (text) => {
 };
 
 module.exports = { proUrl, withCacheBust, redactKey };
+
+// self-check: node src/utils/llamaApi.js
+if (require.main === module) {
+  const assert = require('assert');
+  delete process.env.DL_API_KEY;
+  assert.strictEqual(proUrl('/api/config/yields?a=1'), 'https://api.llama.fi/config/yields?a=1');
+  assert.strictEqual(proUrl('/coins/prices/current/a,b'), 'https://coins.llama.fi/prices/current/a,b');
+  assert.throws(() => proUrl('https://api.llama.fi/protocols'));
+  process.env.DL_API_KEY = 'K3Y';
+  assert.strictEqual(proUrl('/stablecoins/rates'), 'https://pro-api.llama.fi/K3Y/stablecoins/rates');
+  assert.match(proUrl('/coins/prices/current/a?x=1'), /^https:\/\/pro-api\.llama\.fi\/K3Y\/coins\/prices\/current\/a\?x=1&cachebust=\d+$/);
+  assert.strictEqual(redactKey(`GET ${proUrl('/api/protocols')} 429`), 'GET https://pro-api.llama.fi/<key>/api/protocols 429');
+  console.log('ok');
+}

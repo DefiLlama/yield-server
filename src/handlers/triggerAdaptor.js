@@ -38,13 +38,14 @@ module.exports.handler = async (event, context) => {
     } catch (err) {
       const finishedAt = new Date();
       // not the raw error: an axios error carries the request URL, which holds DL_API_KEY
-      console.log(redactKey(err?.stack || err), redactKey(err?.config?.url ?? ''));
+      const error = formatErrorForStorage(err);
+      console.log(error, redactKey(err?.config?.url ?? ''));
       await recordAdapterStats({
         adapter: body?.adaptor,
         finishedAt,
         durationMs: finishedAt - startedAt,
         status: 'error',
-        error: formatErrorForStorage(err),
+        error,
       });
     }
   }
