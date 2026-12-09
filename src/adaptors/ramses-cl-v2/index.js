@@ -95,7 +95,14 @@ async function apy() {
       // Stable pairs (tight tick spacing) use Wide, volatile use Narrow
       const rangeName =
         tickSpacing === 1 || tickSpacing === 5 ? 'Wide' : 'Narrow';
-      const range = apiData.recommendedRanges.find((r) => r.name === rangeName);
+      // On tickSpacing 1 pools the API sizes 'Wide' in ticks (3 ticks), not in % of price,
+      // so use the widest range there (the one covering the most liquidity).
+      const ranges = apiData.recommendedRanges;
+      const range =
+        rangeName === 'Wide'
+          ? ranges.find((r) => r.name === 'Wide' && r.unit === 'pct') ||
+            ranges.reduce((widest, r) => (!widest || r.liquidityUsd > widest.liquidityUsd ? r : widest), null)
+          : ranges.find((r) => r.name === rangeName);
 
       if (range) {
         apyBase = Number(range.feeApr) || 0;
