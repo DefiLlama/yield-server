@@ -1,13 +1,11 @@
-// Free DefiLlama URL -> pro-api with DL_API_KEY: https://coins.llama.fi/prices/... becomes
-// https://pro-api.llama.fi/<key>/coins/prices/... (pro-api forwards each section to its free host).
-// Without a key (adapter CI) the free URL is returned unchanged.
-// Own module so exclude.js (bundled into light lambdas) doesn't pull in adaptors/utils.
-exports.proUrl = (url) => {
+// path is the pro-api path from api-docs: /api/protocols, /coins/prices/current/<coins>,
+// /stablecoins/stablecoins. With DL_API_KEY it goes to pro-api; without one (adapter CI)
+// to the matching free host. Own module so exclude.js doesn't bundle adaptors/utils.
+exports.proUrl = (path) => {
+  const m = path.match(/^\/(api|coins|stablecoins)(\/.*)$/);
+  if (!m) throw new Error(`proUrl: expected /api, /coins or /stablecoins path, got ${path}`);
   const key = process.env.DL_API_KEY;
   return key
-    ? url.replace(
-        /^https:\/\/(api|coins|stablecoins)\.llama\.fi\//,
-        `https://pro-api.llama.fi/${key}/$1/`
-      )
-    : url;
+    ? `https://pro-api.llama.fi/${key}${path}`
+    : `https://${m[1]}.llama.fi${m[2]}`;
 };

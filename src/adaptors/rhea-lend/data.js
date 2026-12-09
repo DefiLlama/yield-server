@@ -2,7 +2,7 @@ const axios = require('axios');
 const { proUrl } = require('../utils');
 
 const RPC_URL = 'https://free.rpc.fastnear.com';
-const PRICE_URL = 'https://coins.llama.fi/prices/current/';
+const PRICE_URL = '/coins/prices/current/';
 const TIMEOUT_MS = 15000;
 const RETRY_DELAYS_MS = [500, 1000];
 

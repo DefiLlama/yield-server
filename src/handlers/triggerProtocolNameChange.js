@@ -7,7 +7,7 @@ module.exports.handler = async () => {
 };
 
 const main = async () => {
-  const protocols = (await axios(proUrl('https://api.llama.fi/config/yields'))).data
+  const protocols = (await axios(proUrl('/api/config/yields'))).data
     .protocols;
 
   const yieldsProtocols = (await axios.get(getYieldsApiUrl('/meta'))).data.data

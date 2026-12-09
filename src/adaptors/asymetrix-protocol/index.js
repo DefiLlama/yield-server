@@ -138,7 +138,7 @@ async function getApyData() {
     chain: utils.formatChain('ethereum'),
     project: 'asymetrix-protocol',
     symbol: 'stETH',
-    tvlUsd: await utils.getData(utils.proUrl('https://api.llama.fi/tvl/asymetrix-protocol')),
+    tvlUsd: await utils.getData(utils.proUrl('/api/tvl/asymetrix-protocol')),
     apyReward: await getApy(),
     rewardTokens: [asxContract.options.address], // [ASX]
     underlyingTokens: ['0xae7ab96520DE3A18E5e111B5EaAb095312D7fE84'], // [stETH]

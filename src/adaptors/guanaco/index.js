@@ -73,7 +73,7 @@ async function volumeInSats(category, feeLevel, end) {
 async function apy() {
   const [markets, history, prices, metadata] = await Promise.all([
     getMarkets(), get(api + '/market-history', { protocol: 'guanaco' }),
-    get(proUrl('https://coins.llama.fi/prices/current/coingecko:bitcoin-cash')),
+    get(proUrl('/coins/prices/current/coingecko:bitcoin-cash')),
     get('https://guanaco.fi/api/tokens'),
   ]);
   const end = Math.min(history.indexedThrough, history.end);

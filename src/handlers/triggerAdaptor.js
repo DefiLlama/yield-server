@@ -85,7 +85,7 @@ const main = async (body) => {
   console.log(data[0]);
 
   const protocolConfig = (
-    await axios.get(utils.proUrl('https://api.llama.fi/config/yields?a=1'))
+    await axios.get(utils.proUrl('/api/config/yields?a=1'))
   ).data.protocols;
   const isLendingProject = ZERO_TVL_CATEGORIES.includes(
     protocolConfig[body.adaptor]?.category

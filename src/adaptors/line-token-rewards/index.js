@@ -6,7 +6,7 @@ const BigNumber = require('bignumber.js');
 const { ethers } = require('ethers');
 const { startOfMonth, endOfMonth } = require('date-fns');
 
-const { LLAMA_API_URL, BACKEND_API_URL, CHAIN, REWARD_TOKEN, MONTHLY_TOTAL_REWARDS_IN_KAVA, DISTRIBUTION_SHARE, PROJECT } = require('./config.js');
+const { BACKEND_API_URL, CHAIN, REWARD_TOKEN, MONTHLY_TOTAL_REWARDS_IN_KAVA, DISTRIBUTION_SHARE, PROJECT } = require('./config.js');
 const { getPriceApiData, proUrl } = require('../utils');
 
 const apy = async () => {
@@ -15,9 +15,9 @@ const apy = async () => {
     const periodEnd = Math.floor((endOfMonth(period).getTime() + 1) / 1000);
 
     const [csTvl, lineTvl, kavaGlobalTvl] = await Promise.all([
-        axios.get(proUrl(`${LLAMA_API_URL}/protocol/counterstake`)).then(data => data.data.chainTvls.Kava.tvl || []),
-        axios.get(proUrl(`${LLAMA_API_URL}/protocol/line-token`)).then(data => data.data.chainTvls.Kava.tvl || []),
-        axios.get(proUrl(`${LLAMA_API_URL}/v2/historicalChainTvl/Kava`)).then(data => data.data),
+        axios.get(proUrl('/api/protocol/counterstake')).then(data => data.data.chainTvls.Kava.tvl || []),
+        axios.get(proUrl('/api/protocol/line-token')).then(data => data.data.chainTvls.Kava.tvl || []),
+        axios.get(proUrl('/api/v2/historicalChainTvl/Kava')).then(data => data.data),
     ]);
 
     const csFilteredTvl = csTvl.filter((tvl) => tvl.date >= periodStart && tvl.date <= periodEnd);

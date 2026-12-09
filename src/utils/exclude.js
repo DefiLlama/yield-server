@@ -2617,7 +2617,7 @@ const boundaries = {
 
 const getProtocolExclusionsFromApi = async () => {
   try {
-    const response = await fetch(proUrl('https://api.llama.fi/protocols'), {
+    const response = await fetch(proUrl('/api/protocols'), {
       signal: AbortSignal.timeout(10_000),
     });
     if (!response.ok) {
@@ -2647,7 +2647,7 @@ const getExcludedAdaptors = async () => {
 // chain labels with deadFrom; empty on fetch failure
 const getDeadChains = async () => {
   try {
-    const response = await fetch(proUrl('https://api.llama.fi/config'), {
+    const response = await fetch(proUrl('/api/config'), {
       signal: AbortSignal.timeout(10_000),
     });
     if (!response.ok) {

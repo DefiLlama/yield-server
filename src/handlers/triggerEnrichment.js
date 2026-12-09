@@ -39,7 +39,7 @@ const main = async () => {
   console.log('START DATA ENRICHMENT');
 
   const config = (
-    await axios.get(proUrl('https://api.llama.fi/config/yields?a=1'))
+    await axios.get(proUrl('/api/config/yields?a=1'))
   ).data.protocols;
   const lendingProjects = Object.entries(config)
     .filter(([, protocol]) => ZERO_TVL_CATEGORIES.includes(protocol?.category))
@@ -130,7 +130,7 @@ const main = async () => {
   console.log('\nadding additional pool info fields');
   let latestFxRates = {};
   try {
-    const fxRates = (await axios.get(proUrl('https://stablecoins.llama.fi/rates'))).data;
+    const fxRates = (await axios.get(proUrl('/stablecoins/rates'))).data;
     latestFxRates = fxRates[fxRates.length - 1]?.rates ?? {};
   } catch (err) {
     console.log('could not read fx rates, leaving non-USD pegs unfiltered');
@@ -145,7 +145,7 @@ const main = async () => {
   };
   const peggedAssets = (
     await axios.get(
-      proUrl('https://stablecoins.llama.fi/stablecoins?includePrices=true')
+      proUrl('/stablecoins/stablecoins?includePrices=true')
     )
   ).data.peggedAssets
     // removing any stable which is priced 30% away from its own peg

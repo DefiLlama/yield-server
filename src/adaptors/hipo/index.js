@@ -35,7 +35,7 @@ module.exports = {
   url: 'https://app.hipo.finance',
   apy: async () => {
     const protocolData = await utils.getData(
-      utils.proUrl('https://api.llama.fi/protocol/hipo')
+      utils.proUrl('/api/protocol/hipo')
     );
     const tvlUsd = protocolData.currentChainTvls['TON'];
 
