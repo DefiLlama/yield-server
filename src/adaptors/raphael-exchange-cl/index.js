@@ -8,6 +8,8 @@ const FACTORY = '0x5481864ddd46a2D798Df0925C23B7846e776E5E3';
 const VOTER = '0x81024323a84Ae2DCaCee4E1d4087Cc2fb424fb27';
 const MERKLE_DISTRIBUTOR = '0xf41C986f13e34667D619D29A7761C112ea3BA262';
 const RAPH = '0x325Ed5a3617B1EaAB6ebeEfCc2Af084beEf49ecE';
+// Gauges hold the staked position NFTs, so their balances list every staked position
+const POSITION_MANAGER = '0xC31Cd857E284B1e0745Ae64D8e8d586e8D47A86A';
 const WETH_RAPH_POOL = '0xCC6e395c870E36AEC40ace400c32FD253966415e';
 
 // frxUSD is not priced on Robinhood Chain, so use the price of the same asset on Ethereum
@@ -20,10 +22,6 @@ const YEAR = 365 * DAY;
 // pools below this are not stored by the yield server, so skip their logs
 const MIN_TVL_USD = 1000;
 const LOG_CONCURRENCY = 4;
-
-// Width, in tick spacings, of the position that rewards are quoted for: `w` below the
-// current tick and `w - 1` above it, the same range aerodrome-slipstream uses.
-const TICK_WIDTHS = { 1: 5, 50: 5, 100: 15, 200: 10, 2000: 2 };
 
 const SWAP_EVENT =
   'event Swap(address indexed sender, address indexed recipient, int256 amount0, int256 amount1, uint160 sqrtPriceX96, uint128 liquidity, int24 tick)';
@@ -77,18 +75,56 @@ const getCampaigns = async (now) => {
   return campaigns.filter((c) => Number(c.start) <= now && now < Number(c.end));
 };
 
-// USD value of the in-range staked liquidity if it were all spread over that range
-const getRangeValueUsd = (p) => {
-  const width = TICK_WIDTHS[p.tickSpacing] ?? 5;
-  const sqrtPrice = Number(p.sqrtPriceX96) / 2 ** 96;
-  const sqrtLow = 1.0001 ** ((p.tick - width * p.tickSpacing) / 2);
-  const sqrtHigh = 1.0001 ** ((p.tick + (width - 1) * p.tickSpacing) / 2);
-  const amount0 = p.stakedLiquidity * (1 / sqrtPrice - 1 / sqrtHigh);
-  const amount1 = p.stakedLiquidity * (sqrtPrice - sqrtLow);
-  return (
-    (amount0 / 10 ** p.decimals0) * p.price0 +
-    (amount1 / 10 ** p.decimals1) * p.price1
+// Ranges of the positions each gauge holds, keyed by gauge
+const getStakedPositions = async (gauges) => {
+  const counts = await multiCall(
+    'erc20:balanceOf',
+    gauges.map((g) => ({ target: POSITION_MANAGER, params: [g] }))
   );
+  const owned = gauges.flatMap((g, i) =>
+    [...Array(Number(counts[i])).keys()].map((k) => ({ gauge: g, index: k }))
+  );
+  const ids = await multiCall(
+    'function tokenOfOwnerByIndex(address, uint256) view returns (uint256)',
+    owned.map((o) => ({ params: [o.gauge, o.index] })),
+    { target: POSITION_MANAGER }
+  );
+  const positions = await multiCall(
+    'function positions(uint256) view returns (uint96 nonce, address operator, address token0, address token1, int24 tickSpacing, int24 tickLower, int24 tickUpper, uint128 liquidity, uint256 feeGrowthInside0LastX128, uint256 feeGrowthInside1LastX128, uint128 tokensOwed0, uint128 tokensOwed1)',
+    ids.map((id) => ({ params: [id] })),
+    { target: POSITION_MANAGER }
+  );
+  const byGauge = {};
+  owned.forEach((o, i) => {
+    (byGauge[o.gauge] ??= []).push({
+      tickLower: Number(positions[i].tickLower),
+      tickUpper: Number(positions[i].tickUpper),
+      liquidity: Number(positions[i].liquidity),
+    });
+  });
+  return byGauge;
+};
+
+// USD value of the staked positions whose range covers the current tick. Rewards are
+// split among these only, so this is what a staked position earns while in range:
+// the same basis as the Raphael app and as Fables' adapter.
+const getInRangeStakedUsd = (p) => {
+  const sqrtPrice = Number(p.sqrtPriceX96) / 2 ** 96;
+  return p.stakedPositions
+    .filter(
+      (r) => r.liquidity > 0 && r.tickLower <= p.tick && p.tick < r.tickUpper
+    )
+    .reduce((sum, r) => {
+      const sqrtLow = 1.0001 ** (r.tickLower / 2);
+      const sqrtHigh = 1.0001 ** (r.tickUpper / 2);
+      const amount0 = r.liquidity * (1 / sqrtPrice - 1 / sqrtHigh);
+      const amount1 = r.liquidity * (sqrtPrice - sqrtLow);
+      return (
+        sum +
+        (amount0 / 10 ** p.decimals0) * p.price0 +
+        (amount1 / 10 ** p.decimals1) * p.price1
+      );
+    }, 0);
 };
 
 const getVolumeUsd = async (p, fromBlock, toBlock) => {
@@ -163,6 +199,7 @@ const apy = async () => {
     periodFinishes,
     campaigns,
     prices,
+    stakedPositions,
   ] = await Promise.all([
     multiCall(
       'erc20:balanceOf',
@@ -180,6 +217,7 @@ const apy = async () => {
     multiCall('uint256:periodFinish', gauged),
     getCampaigns(now),
     getPrices([...tokens, RAPH]),
+    getStakedPositions(gauged),
   ]);
 
   const tokenInfo = Object.fromEntries(
@@ -224,6 +262,7 @@ const apy = async () => {
         sqrtPriceX96: slot0s[i].sqrtPriceX96,
         tick: Number(slot0s[i].tick),
         raphPerSecond: raphPerSecond[gauges[i]] ?? 0,
+        stakedPositions: stakedPositions[gauges[i]] ?? [],
       };
       p.tvlUsd =
         (balances0[i] / 10 ** p.decimals0) * p.price0 +
@@ -266,7 +305,7 @@ const apy = async () => {
       })
       .filter((r) => r.usdPerSecond > 0);
 
-    const stakedUsd = getRangeValueUsd(p);
+    const stakedUsd = getInRangeStakedUsd(p);
     const apyReward =
       stakedUsd > 0
         ? (rewards.reduce((sum, r) => sum + r.usdPerSecond, 0) * YEAR * 100) /
