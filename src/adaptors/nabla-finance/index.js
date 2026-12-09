@@ -5,12 +5,12 @@ const { request, gql } = require('graphql-request');
 
 const graphUrls = {
   arbitrum:
-    'https://subgraph.satsuma-prod.com/9b84d9926bf3/nabla-finance--3958960/nabla-mainnetAlpha-arbitrum/api',
-  base: 'https://subgraph.satsuma-prod.com/9b84d9926bf3/nabla-finance--3958960/nabla-mainnetAlpha-base/api',
+    'https://api.goldsky.com/api/public/project_cmgz7pgq000242bp2c7lh5lti/subgraphs/nabla-mainnetAlpha-arbitrum/v0.14.0-public/gn',
+  base: 'https://api.goldsky.com/api/public/project_cmgz7pgq000242bp2c7lh5lti/subgraphs/nabla-mainnetAlpha-base/v0.15.0-public/gn',
   berachain:
-    'https://subgraph.satsuma-prod.com/9b84d9926bf3/nabla-finance--3958960/nabla-mainnetAlpha-berachain-public/api',
+    'https://api.goldsky.com/api/public/project_cmgz7pgq000242bp2c7lh5lti/subgraphs/nabla-mainnetAlpha-berachain-public/v0.0.1/gn',
   hyperliquid:
-    'https://api.goldsky.com/api/public/project_cm7aautkjfpbg01v47kya5470/subgraphs/nabla-mainnetAlpha-hyperliquid/v0.0.3/gn',
+    'https://api.goldsky.com/api/public/project_cm7aautkjfpbg01v47kya5470/subgraphs/nabla-mainnetAlpha-hyperliquid/v0.0.4/gn',
 };
 
 const nablaIndexerUrls = {
