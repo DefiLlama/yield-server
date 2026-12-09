@@ -1,4 +1,5 @@
 const axios = require('axios');
+const { proUrl } = require('../utils');
 const { callReadOnlyFunction, contractPrincipalCV } = require('@stacks/transactions');
 
 /* Constants */
@@ -102,7 +103,7 @@ const callReadOnly = async (contract, functionName, functionArgs) => {
 
 async function fetchPrices() {
     const keys = [...new Set(MARKETS.flatMap((p) => p.priceKeys))].join(',');
-    const url = `https://coins.llama.fi/prices/current/${keys}`;
+    const url = proUrl(`https://coins.llama.fi/prices/current/${keys}`);
     const { data } = await axios.get(url, { timeout: 10_000 });
     return data.coins;
 }

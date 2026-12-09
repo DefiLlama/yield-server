@@ -24,6 +24,8 @@ const getPriceApiUrl = (path) => {
 
 exports.getPriceApiUrl = getPriceApiUrl;
 
+exports.proUrl = require('../utils/llamaApi').proUrl;
+
 exports.getYieldsApiUrl = (path) =>
   `https://pro-api.llama.fi/${process.env.DL_API_KEY}/yields/v2${path}`;
 

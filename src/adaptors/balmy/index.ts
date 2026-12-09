@@ -141,7 +141,7 @@ async function fetchAPYs(strategies: StrategiesInChainResponse['strategies'], ma
 }
 
 async function fetchChains() {
-  const chains = await utils.getData('https://api.llama.fi/chains');
+  const chains = await utils.getData(utils.proUrl('https://api.llama.fi/chains'));
   return Object.fromEntries(chains.map(({ chainId, name }) => [chainId, name]));
 }
 

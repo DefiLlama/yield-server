@@ -1,3 +1,5 @@
+const { proUrl } = require('./llamaApi');
+
 // adaptors which we don't want to be triggered +
 // which we don't want to be included in the enriched dataset
 // in case we have old values in db
@@ -2615,7 +2617,7 @@ const boundaries = {
 
 const getProtocolExclusionsFromApi = async () => {
   try {
-    const response = await fetch('https://api.llama.fi/protocols', {
+    const response = await fetch(proUrl('https://api.llama.fi/protocols'), {
       signal: AbortSignal.timeout(10_000),
     });
     if (!response.ok) {
@@ -2645,7 +2647,7 @@ const getExcludedAdaptors = async () => {
 // chain labels with deadFrom; empty on fetch failure
 const getDeadChains = async () => {
   try {
-    const response = await fetch('https://api.llama.fi/config', {
+    const response = await fetch(proUrl('https://api.llama.fi/config'), {
       signal: AbortSignal.timeout(10_000),
     });
     if (!response.ok) {

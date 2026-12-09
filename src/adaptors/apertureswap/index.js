@@ -234,7 +234,7 @@ const topLvl = async (
 const main = async (timestamp = null) => {
   const stablecoins = (
     await axios.get(
-      'https://stablecoins.llama.fi/stablecoins?includePrices=true'
+      utils.proUrl('https://stablecoins.llama.fi/stablecoins?includePrices=true')
     )
   ).data.peggedAssets.map((s) => s.symbol.toLowerCase());
   if (!stablecoins.includes('eur')) stablecoins.push('eur');

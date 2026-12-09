@@ -1,4 +1,5 @@
 const axios = require('axios');
+const { proUrl } = require('../utils');
 
 const RPC_URL = 'https://free.rpc.fastnear.com';
 const PRICE_URL = 'https://coins.llama.fi/prices/current/';
@@ -232,7 +233,7 @@ function createDataClient(options = {}) {
     }
     const ids = [...new Set(tokenIds)];
     const data = await getJson(
-      PRICE_URL + ids.map((id) => `near:${id}`).join(',')
+      proUrl(PRICE_URL + ids.map((id) => `near:${id}`).join(','))
     );
     if (!data?.coins || typeof data.coins !== 'object') {
       throw new Error('Invalid price response');

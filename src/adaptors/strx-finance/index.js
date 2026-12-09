@@ -38,7 +38,7 @@ const poolsFunction = async () => {
   const [revenue, totalStake, dataTvl] = await Promise.all([
     getRevenueToday(),
     getCurrentStake(),
-    utils.getData('https://api.llama.fi/tvl/strx-finance')
+    utils.getData(utils.proUrl('https://api.llama.fi/tvl/strx-finance'))
   ]);
   const dailyAPY = ((revenue / totalStake) * 365) * 100;
   return [{

@@ -1,13 +1,13 @@
 const axios = require('axios');
 const { sendMessage } = require('../utils/discordWebhook');
-const { getYieldsApiUrl } = require('../adaptors/utils');
+const { getYieldsApiUrl, proUrl } = require('../adaptors/utils');
 
 module.exports.handler = async () => {
   await main();
 };
 
 const main = async () => {
-  const protocols = (await axios('https://api.llama.fi/config/yields')).data
+  const protocols = (await axios(proUrl('https://api.llama.fi/config/yields'))).data
     .protocols;
 
   const yieldsProtocols = (await axios.get(getYieldsApiUrl('/meta'))).data.data

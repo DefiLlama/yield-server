@@ -1,7 +1,8 @@
 const sdk = require('@defillama/sdk');
 
+const { proUrl } = require('../utils');
 async function getChainIdToNameMap() {
-  const url = 'https://api.llama.fi/chains';
+  const url = proUrl('https://api.llama.fi/chains');
 
   try {
     const response = await fetch(url);

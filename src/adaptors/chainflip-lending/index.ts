@@ -102,7 +102,7 @@ const getPools = async () => {
   )].join(',');
 
   const { data: priceData } = await axios.get(
-    `https://coins.llama.fi/prices/current/${cgIds}`
+    utils.proUrl(`https://coins.llama.fi/prices/current/${cgIds}`)
   );
 
   return onchainPools
