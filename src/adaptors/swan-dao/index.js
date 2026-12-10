@@ -139,13 +139,15 @@ const main = async () => {
   // offers a redeemable 0%-interest mode, so this is the upper bound.
   const borrowApy = rateMantissa / 1e16;
   const reduceOnly = collateralPrice.reduceOnly ?? collateralPrice[1];
-  // Capacity mirrors the Lender's solvency check: collateral at the oracle
-  // price (normalized to 36 - collateralDecimals, i.e. 18 for wstETH) times
-  // the collateral factor, minus nominal swanUSD debt, then valued in USD.
+  // Capacity mirrors the Lender's solvency check (collateral at the oracle
+  // price times the collateral factor, minus nominal swanUSD debt), matching
+  // the monolith-market adapter that wraps the same Lender contract. adjust()
+  // reverts on new borrows in reduce-only mode, so capacity is 0 there.
   const oraclePrice = Number(collateralPrice.price ?? collateralPrice[0]) / WAD;
   const oracleCollUsd = (collateralRaw / WAD) * oraclePrice;
-  const availableBorrowUsd =
-    Math.max(oracleCollUsd * ltv - totalDebt, 0) * swanusdPrice;
+  const availableBorrowUsd = reduceOnly
+    ? 0
+    : Math.max(oracleCollUsd * ltv - totalDebt, 0) * swanusdPrice;
 
   const borrowPool = {
     pool: `${LENDER}-ethereum`,
