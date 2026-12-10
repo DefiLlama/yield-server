@@ -2,7 +2,10 @@ const sdk = require('@defillama/sdk');
 const utils = require('../utils');
 
 const CHAIN = 'ethereum';
-const VAULTS = ['0xbb03549117e38103589774ae1d6338d1b237ffa2'];
+const VAULTS = [
+  '0xbb03549117e38103589774ae1d6338d1b237ffa2',
+  '0x0c823d8074b3c5b1bf39a49007c6459ff2b5f24e',
+];
 const YEAR = 365 * 86400;
 const MZ_DECIMALS = 1e18;
 
