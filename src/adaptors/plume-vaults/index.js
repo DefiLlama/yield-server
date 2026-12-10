@@ -64,11 +64,17 @@ const getChainAssets = (vault, chainId) => [
 ];
 
 const getSupply = async (chain, target) => {
-  const [supply, decimals] = await Promise.all([
-    sdk.api.erc20.totalSupply({ target, chain }),
-    sdk.api.abi.call({ target, chain, abi: 'erc20:decimals' }),
-  ]);
-  return Number(supply.output) / 10 ** Number(decimals.output);
+  let supply;
+  try {
+    supply = (await sdk.api.erc20.totalSupply({ target, chain })).output;
+  } catch (e) {
+    // The API can list a chain before the share is deployed there: no contract means no supply.
+    if (e?.code === 'BAD_DATA' && e?.value === '0x') return 0;
+    throw e;
+  }
+  if (!(Number(supply) > 0)) return 0;
+  const decimals = await sdk.api.abi.call({ target, chain, abi: 'erc20:decimals' });
+  return Number(supply) / 10 ** Number(decimals.output);
 };
 
 const vaultPools = async (v) => {
