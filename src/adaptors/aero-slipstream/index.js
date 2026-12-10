@@ -137,8 +137,9 @@ const getChainPools = async (chain) => {
 
   const kept = [];
   pools.forEach((pool, i) => {
+    if (balances0[i] == null || balances1[i] == null) return;
     const tvlUsd =
-      usd(token0s[i], balances0[i] ?? 0) + usd(token1s[i], balances1[i] ?? 0);
+      usd(token0s[i], balances0[i]) + usd(token1s[i], balances1[i]);
     if (!Number.isFinite(tvlUsd) || tvlUsd < MIN_TVL_USD) return;
     kept.push({ pool, token0: token0s[i], token1: token1s[i], tvlUsd });
   });
@@ -187,6 +188,7 @@ const getChainPools = async (chain) => {
   const gaugeIdx = kept.map((_, i) => i).filter(hasGauge);
   const gaugeList = gaugeIdx.map((i) => gauges[i]);
   const rewardsPerDay = {};
+  const rewardReadFailed = new Set();
   if (gaugeList.length) {
     const voter = await api.call({ target: gaugeList[0], abi: abi.voter });
     const [activated, gaugeFactories, shareNow, sharePrev] = await Promise.all([
@@ -214,6 +216,10 @@ const getChainPools = async (chain) => {
     });
     gaugeIdx.forEach((i, j) => {
       if (!activated[j] || toBig(stakedLiquidity[i]) === 0n) return;
+      if (sharePrev[j] == null) {
+        rewardReadFailed.add(i);
+        return;
+      }
       const emitted = toBig(shareNow[j]) - toBig(sharePrev[j]);
       if (emitted <= 0n) return;
       const referralShare = Number(referrals[j]?.share ?? 0) / PIPS;
@@ -233,6 +239,7 @@ const getChainPools = async (chain) => {
       const L = toBig(liquidity[i]);
       const stakedShare =
         L > 0n ? Number(toBig(stakedLiquidity[i])) / Number(L) : 0;
+      const baseReadFailed = tapePrev[i] == null;
       const lpShare =
         (1 - Math.min(stakedShare, 1)) * (1 - Number(unstakedFees[i]) / PIPS);
       let feesUsd = 0;
@@ -242,16 +249,20 @@ const getChainPools = async (chain) => {
       }
       const lpFeesUsd = feesUsd * lpShare;
 
-      const apyBase = onTape ? (lpFeesUsd * 365 * 100) / p.tvlUsd : null;
-      const apyReward =
-        rewardsPerDay[i] > 0 ? (rewardsPerDay[i] * 365 * 100) / p.tvlUsd : 0;
+      const apyBase =
+        onTape && !baseReadFailed ? (lpFeesUsd * 365 * 100) / p.tvlUsd : null;
+      const apyReward = rewardReadFailed.has(i)
+        ? null
+        : rewardsPerDay[i] > 0
+        ? (rewardsPerDay[i] * 365 * 100) / p.tvlUsd
+        : 0;
       const address = getAddress(p.pool);
 
       return {
         pool: `${p.pool}-${chain}`.toLowerCase(),
         chain: utils.formatChain(chain),
         project: PROJECT,
-        symbol: utils.formatSymbol(`${symbols0[i] ?? ''}-${symbols1[i] ?? ''}`),
+        symbol: `${symbols0[i] ?? ''}-${symbols1[i] ?? ''}`,
         tvlUsd: p.tvlUsd,
         apyBase,
         apyReward,
