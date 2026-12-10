@@ -545,26 +545,24 @@ async function getAaveVaultEffectiveApy({
   return new BigNumber(apy).plus(passiveApy.times(passiveRatio)).toNumber();
 }
 
-// Fetch Morpho vault APY from GraphQL API
+// Fetch Morpho vault APY from REST API (tries V1, then V2 on 404)
 async function getMorphoVaultApy(chainId, vaultAddress) {
-  const query = `
-    query VaultByAddress($address: String!, $chainId: Int!) {
-      vaultByAddress(address: $address, chainId: $chainId) {
-        state {
-          apy
-          netApy
-          avgNetApy
-        }
-      }
+  const selector = `${chainId}:${vaultAddress}`;
+  const endpoints = [
+    `https://api.morpho.org/v0/vaults-v1/${selector}/apy-averages`,
+    `https://api.morpho.org/v1/vaults-v2/${selector}/apy-averages`,
+  ];
+  for (const url of endpoints) {
+    try {
+      const res = await axios.get(url);
+      const apy = res.data?.data?.apy;
+      return typeof apy === 'number' && Number.isFinite(apy) ? apy : 0;
+    } catch (err) {
+      if (err.response?.status === 404) continue;
+      throw err;
     }
-  `;
-  const res = await axios.post('https://blue-api.morpho.org/graphql', {
-    query,
-    variables: { address: vaultAddress, chainId },
-  });
-  const vault = res.data?.data?.vaultByAddress;
-  if (!vault) return null;
-  return vault.state?.avgNetApy || vault.state?.netApy || vault.state?.apy || 0;
+  }
+  return null;
 }
 
 async function getMorphoVaultEffectiveApy({
