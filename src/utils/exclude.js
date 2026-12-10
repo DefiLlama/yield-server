@@ -566,6 +566,7 @@ const excludedProtocols = [
   { id: '6507', slug: 'sprinter' }, // subgraph deleted, no profit deposited in 60d (share price flat)
   { id: '7111', slug: 'thesauros' },
   { id: '5540', slug: 'zeebu' }, // reward distributions stopped (eth last period 2026-01-05, base/bsc none since), no activity since may 2026
+  { id: '874', slug: 'ichi' }, // tracked vaults drained (celo/citrea jul-26), hyperevm subgraph deleted 2026-11-30 so no apy; 20 of 26 ichi subgraphs 404
 ];
 
 const excludeAdaptors = excludedProtocols.map((protocol) => protocol.slug);
