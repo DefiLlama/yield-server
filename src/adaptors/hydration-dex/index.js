@@ -6,7 +6,12 @@ const utils = require('../utils');
 // now come from the Neckwork REST API (what app.hydration.net uses) and pool
 // balances are read directly from chain state.
 const NECKWORK_URL = 'https://hydration-api.neckwork.net';
-const RPC_URL = 'wss://rpc.hydradx.cloud';
+// rpc.hydradx.cloud has answered Cloudflare 521 since Dec 2026; WsProvider
+// rotates to the next endpoint on connection failure.
+const RPC_URLS = [
+  'wss://hydration-rpc.n.dwellir.com',
+  'wss://rpc.hydradx.cloud',
+];
 const OMNIPOOL_ACCOUNT = '7L53bUTBbfuj14UpdCNPwmgzzHSsrsTWBHX5pys32mVWM3C1';
 // 30d matches the window shown on app.hydration.net and the projected APY the
 // old indexer exposed.
@@ -96,7 +101,7 @@ const freeBalance = async (api, assetId, account) =>
 
 const readChainState = async (extraAssetIds = []) => {
   const api = await ApiPromise.create({
-    provider: new WsProvider(RPC_URL),
+    provider: new WsProvider(RPC_URLS),
     noInitWarn: true,
   });
   try {
