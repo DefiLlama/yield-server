@@ -20,6 +20,124 @@ const STAKING_CONTRACTS = {
   'Fraxswap FRAX/SYN': '0xE8453a2e8E97cba69365A1d727Fde3768b18d814',
 };
 
+// sfrxUSD is a LayerZero OFT on every chain except Ethereum, where it is the ERC-4626 vault.
+// All deployments share the vault's exchange rate and yield.
+const SFRXUSD_TOKENS = {
+  ethereum: '0xcf62F905562626CfcDD2261162a51fd02Fc9c5b6',
+  fraxtal: '0xfc00000000000000000000000000000000000008',
+  celo: '0x00000000fD8C4B8A413A06821456801295921a71',
+  katana: '0x5Bff88cA1442c2496f7E475E9e7786383Bc070c0',
+  polygon: '0x5Bff88cA1442c2496f7E475E9e7786383Bc070c0',
+  sonic: '0x5Bff88cA1442c2496f7E475E9e7786383Bc070c0',
+  base: '0x91A3f8a8d7a881fBDfcfEcd7A2Dc92a46DCfa14e',
+  sei: '0x5Bff88cA1442c2496f7E475E9e7786383Bc070c0',
+  arbitrum: '0x5Bff88cA1442c2496f7E475E9e7786383Bc070c0',
+  optimism: '0x5Bff88cA1442c2496f7E475E9e7786383Bc070c0',
+  bsc: '0x5Bff88cA1442c2496f7E475E9e7786383Bc070c0',
+  avax: '0x5Bff88cA1442c2496f7E475E9e7786383Bc070c0',
+  stable: '0x5Bff88cA1442c2496f7E475E9e7786383Bc070c0',
+  linea: '0x592A48c0FB9c7f8BF1701cB0136b90DEa2A5B7B6',
+  ink: '0x5Bff88cA1442c2496f7E475E9e7786383Bc070c0',
+};
+// Supply that is not held by users: unissued sfrxUSD in the Comptroller (same address on
+// every chain), the Fraxtal mint-redeemer's inventory, and shares locked in the Fraxtal L1
+// bridge on Ethereum (already counted in Fraxtal's supply).
+const SFRXUSD_COMPTROLLER = '0x4b45D73b83686e69d08E61105FdB7F7b51f41Bc1';
+const SFRXUSD_EXCLUDED_HOLDERS = {
+  ethereum: [SFRXUSD_COMPTROLLER, '0x34C0bD5877A5Ee7099D0f5688D65F4bB9158BDE2'],
+  fraxtal: [SFRXUSD_COMPTROLLER, '0xBFc4D34Db83553725eC6c768da71D2D9c1456B55'],
+};
+// Protocol-owned (AMO) sfrxUSD in Curve pools on Ethereum: [curve pool, LP holder, sfrxUSD index]
+const SFRXUSD_AMO_LPS = [
+  // frxUSD/sfrxUSD, staked in Convex
+  [
+    '0xf292eb6c5dcb693eaaf392d0562a01c3710e5978',
+    '0x206689DaEDd00c82870D616c2e49b9d601A3d292',
+    0,
+  ],
+  // reUSD/sfrxUSD, staked in Convex
+  [
+    '0xed785af60bed688baa8990cd5c4166221599a441',
+    '0x18574c2047A2D4786567A2C31B4f25Ae291ed6bF',
+    1,
+  ],
+  // sfrxUSD/scrvUSD, held directly
+  [
+    '0x15e4ff94B70a8F146b4e4aFD069014d126035752',
+    '0x15e4ff94B70a8F146b4e4aFD069014d126035752',
+    0,
+  ],
+];
+
+const call = async (chain, target, abi, params) =>
+  Number((await sdk.api.abi.call({ chain, target, abi, params })).output);
+
+const sfrxusdUserShares = async (chain) => {
+  const token = SFRXUSD_TOKENS[chain];
+  const excluded = SFRXUSD_EXCLUDED_HOLDERS[chain] || [SFRXUSD_COMPTROLLER];
+  const [supply, ...held] = await Promise.all([
+    call(chain, token, 'erc20:totalSupply'),
+    ...excluded.map((h) => call(chain, token, 'erc20:balanceOf', [h])),
+  ]);
+  let shares = supply - held.reduce((a, b) => a + b, 0);
+
+  if (chain === 'ethereum') {
+    const amo = await Promise.all(
+      SFRXUSD_AMO_LPS.map(async ([pool, holder, i]) => {
+        const [lpHeld, lpSupply, poolBalance] = await Promise.all([
+          call(chain, holder, 'erc20:balanceOf', [SFRXUSD_COMPTROLLER]),
+          call(chain, pool, 'erc20:totalSupply'),
+          call(
+            chain,
+            pool,
+            'function balances(uint256) view returns (uint256)',
+            [i]
+          ),
+        ]);
+        return lpSupply ? (poolBalance * lpHeld) / lpSupply : 0;
+      })
+    );
+    shares -= amo.reduce((a, b) => a + b, 0);
+  }
+  return shares / 1e18;
+};
+
+const getSfrxusdPools = async (apyBase) => {
+  const pricePerShare =
+    (await call(
+      'ethereum',
+      SFRXUSD_TOKENS.ethereum,
+      'function convertToAssets(uint256) view returns (uint256)',
+      ['1000000000000000000']
+    )) / 1e18;
+
+  const ethereumTvlUsd = (await sfrxusdUserShares('ethereum')) * pricePerShare;
+
+  const remote = await Promise.all(
+    Object.entries(SFRXUSD_TOKENS)
+      .filter(([chain]) => chain !== 'ethereum')
+      .map(async ([chain, token]) => {
+        try {
+          return {
+            pool: `${token}-${chain}`.toLowerCase(),
+            chain: utils.formatChain(chain),
+            project: 'frax',
+            symbol: 'sfrxUSD',
+            tvlUsd: (await sfrxusdUserShares(chain)) * pricePerShare,
+            apyBase,
+            pricePerShare,
+            underlyingTokens: [token],
+            token,
+          };
+        } catch (e) {
+          return null;
+        }
+      })
+  );
+
+  return { ethereumTvlUsd, pricePerShare, remote };
+};
+
 const apy = async (timestamp) => {
   const sfrax = await utils.getERC4626Info(
     '0xA663B02CF0a4b149d2aD41910CB81e23e1c41c32',
@@ -41,12 +159,16 @@ const apy = async (timestamp) => {
     timestamp
   );
   const { tvl: sfrxusdTVL, ...restSfrxusd } = sfrxusd;
+  const sfrxusdPools = await getSfrxusdPools(sfrxusd.apyBase);
   const sfrxusdvault = {
     ...restSfrxusd,
     project: 'frax',
     symbol: `sfrxUSD`,
-    tvlUsd: sfrxusdTVL / 1e18,
+    tvlUsd: sfrxusdPools.ethereumTvlUsd,
     underlyingTokens: ['0xCAcd6fd266aF91b8AeD52aCCc382b4e165586E29'],
+    token: SFRXUSD_TOKENS.ethereum,
+    pricePerShare: sfrxusdPools.pricePerShare,
+    isIntrinsicSource: true,
   };
 
   const { pools: fxswapData } = await utils.getData(FRAXSWAP_POOLS_URL);
@@ -115,6 +237,7 @@ const apy = async (timestamp) => {
     .concat(vstFraxStakingRes)
     .concat([sfraxvault])
     .concat([sfrxusdvault])
+    .concat(sfrxusdPools.remote)
     .filter(Boolean);
 };
 
