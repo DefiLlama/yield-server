@@ -7,7 +7,7 @@
  * 3. Updates project references in code files
  *
  * Usage: node scripts/renameProject.js <old-slug> <new-slug>
- * Then commit and push - CI runs the migration automatically.
+ * Then run the migration manually (npm run migrate -- up), commit and push.
  */
 
 const fs = require('fs');

@@ -22,10 +22,6 @@ jobs:
         working-directory: src/adaptors
       - run: node scripts/checkAdaptors.js
       - run: node scripts/createAdapterList.js
-      - name: Run database migrations
-        run: npm run migrate -- up
-        env:
-          DATABASE_URL: ${{ secrets.DATABASE_URL }}
       - name: Deploy infrastructure stack
         run: npm run deploy
         env:
