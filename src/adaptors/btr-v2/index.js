@@ -1,7 +1,7 @@
 const sdk = require('@defillama/sdk');
 const utils = require('../utils');
 
-const PROJECT = 'btr';
+const PROJECT = 'btr-v2';
 const CHAIN = 'monad';
 const DISPLAY_CHAIN = 'Monad';
 // v2 PoolFactory (dex-evm deployments/143.deploy.json poolFactory). Its official pool
@@ -44,8 +44,6 @@ const abi = {
   lpToken: 'function lpToken(address token) view returns (address)',
   legIdOf: 'function legIdOf(address token) view returns (uint256 id, bool ok)',
 };
-
-const U128 = (1n << 128n) - 1n;
 
 const toBigInt = (value) => BigInt(value.toString());
 
@@ -348,7 +346,7 @@ const apy = async (timestampArg = null) => {
 
 module.exports = {
   timetravel: false,
-  protocolId: '9073', // DefiLlama protocol id for slug `btr`
+  protocolId: '9458', // DefiLlama protocol id for slug `btr-v2`
   apy,
   url: 'https://btr.markets',
 };
