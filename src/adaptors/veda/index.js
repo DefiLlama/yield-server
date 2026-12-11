@@ -92,6 +92,29 @@ const vaults = [
     poolMeta: 'Kraken DeFi Earn Advanced Strategies BTC',
     url: 'https://www.kraken.com/defi-earn',
   },
+  {
+    name: 'Kinetiq Earn Vault',
+    symbol: 'vkHYPE',
+    vault: '0x9BA2EDc44E0A4632EB4723E81d4142353e1bB160',
+    chain: 'hyperliquid',
+    decimals: 18,
+    underlyingTokens: [
+      '0x5555555555555555555555555555555555555555', // WHYPE
+      '0xfD739d4e423301CE9385c1fb8850539D657C296D', // kHYPE
+    ],
+    poolMeta: 'Kinetiq Earn',
+    url: 'https://kinetiq.xyz/earn',
+  },
+  {
+    name: 'mUSD Vault',
+    symbol: 'vmUSD',
+    vault: '0x1C8a336051D2024E318A229d01F9F6CF96efD316',
+    chain: 'monad',
+    decimals: 6,
+    underlyingTokens: ['0xacA92E438df0B2401fF60dA7E4337B687a2435DA'], // mUSD
+    poolMeta: 'MetaMask Money Account',
+    url: 'https://metamask.io/money',
+  },
 ];
 
 const SECONDS_PER_DAY = 86400;
