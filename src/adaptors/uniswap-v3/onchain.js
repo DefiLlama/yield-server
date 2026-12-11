@@ -50,6 +50,11 @@ const chains = {
     batchSwapLogs: true,
     ui: 'uniswap-explore',
   },
+  xlayer: {
+    factory: '0x4b2ab38dbf28d31d467aa8993f6c2585981d6804',
+    fromBlock: 46459964,
+    ui: 'uniswap-explore',
+  },
 };
 
 const POOL_URLS = {
