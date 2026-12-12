@@ -1,3 +1,4 @@
+const sdk = require('@defillama/sdk');
 const utils = require('../utils');
 
 const RCUSDP =
@@ -9,6 +10,37 @@ const UNDERLYING_KEY = `sui:${RCUSD}`;
 const PRICE_KEYS = `${KEY},${UNDERLYING_KEY}`;
 const DAY = 24 * 60 * 60;
 const APY_LOOKBACK_DAYS = 30;
+
+const PHAROS_USDC = '0xc879c018db60520f4355c26ed1a6d572cdac1815';
+const USDC_UNIT = 1e6;
+// the four Earn vaults the R25 app lists; the quarterly vRPC vault is not, as other R25 vaults' escrows hold nearly all its shares
+// `share` is set where the vault keeps its share token in a separate contract
+const PHAROS_VAULTS = [
+  {
+    vault: '0xd0428799fbc35557834d33121ba4472692c8908a',
+    share: '0xec47e6f3ef1e7bc8e00f670ac3d5016798fe44d0',
+    symbol: 'APC3M',
+    poolMeta: 'Axil Prime 3M, 92-day lock-up',
+    frozen: true, // app, 2026-12-12: deposit window is closed
+  },
+  {
+    vault: '0x921974d7b1a2dbaccaf5ba893a3a1500638cea6b',
+    share: '0x13282289b8b241cf16eb5b8bad401c7c2fdab0f8',
+    symbol: 'APT',
+    poolMeta: 'Axil Pot',
+  },
+  {
+    vault: '0xee26bb0989691735c997dfdc49a4a607f75e190b',
+    symbol: 'VRPCS',
+    poolMeta: 'Axil Consumer Credit 6M, 184-day lock-up',
+  },
+  {
+    vault: '0x1c2bc8b553d9a7e61f7531a3a4bf2162f4569268',
+    symbol: 'VRPCW',
+    poolMeta: 'Axil Consumer Credit 1D, 1-day lock-up',
+    frozen: true, // app, 2026-12-12: no new deposits since 2026-09-30
+  },
+];
 
 const poolsFunction = async () => {
   const now = Math.floor(Date.now() / 1000);
@@ -77,10 +109,82 @@ const poolsFunction = async () => {
   ];
 };
 
+const pharosVault = async (v, pastBlock, usdcPrice) => {
+  const token = v.share || v.vault;
+  const api = new sdk.ChainApi({ chain: 'pharos' });
+  const decimals = await api.call({ target: token, abi: 'erc20:decimals' });
+  // assets for one whole share, now and APY_LOOKBACK_DAYS ago, as the app's 30D APY
+  const shareCall = {
+    target: v.vault,
+    abi: 'function convertToAssets(uint256) view returns (uint256)',
+    params: [(10n ** BigInt(decimals)).toString()],
+  };
+  const [totalAssets, rateNow, ratePast] = await Promise.all([
+    api.call({ target: v.vault, abi: 'uint256:totalAssets' }),
+    api.call(shareCall),
+    new sdk.ChainApi({ chain: 'pharos', block: pastBlock }).call(shareCall),
+  ]);
+  const rate = rateNow / USDC_UNIT;
+  const pastRate = ratePast / USDC_UNIT;
+  if (!(rate > 0) || !(pastRate > 0))
+    throw new Error(`bad share price: ${rateNow} ${ratePast}`);
+  return {
+    pool: `${token}-pharos`,
+    chain: utils.formatChain('pharos'),
+    project: 'r25',
+    symbol: 'USDC',
+    tvlUsd: (totalAssets / USDC_UNIT) * usdcPrice,
+    apyBase: ((rate / pastRate) ** (365 / APY_LOOKBACK_DAYS) - 1) * 100,
+    pricePerShare: rate,
+    underlyingTokens: [PHAROS_USDC],
+    token,
+    poolMeta: v.poolMeta,
+    ...(v.frozen && { frozen: true }),
+    url: `https://app.r25.xyz/vaults/${v.symbol}`,
+  };
+};
+
+const pharosPools = async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const [[pastBlock], prices] = await Promise.all([
+    utils.getBlocksByTime([now - APY_LOOKBACK_DAYS * DAY], 'pharos'),
+    utils.getPriceApiCoins([`pharos:${PHAROS_USDC}`]),
+  ]);
+  if (!(pastBlock > 0)) throw new Error('no block for the APY window');
+  const usdcPrice = prices[`pharos:${PHAROS_USDC}`]?.price;
+  if (!(usdcPrice > 0)) throw new Error('missing USDC price');
+  const pools = await Promise.all(
+    PHAROS_VAULTS.map((v) =>
+      pharosVault(v, pastBlock, usdcPrice).catch((e) => {
+        console.error(`r25: Pharos vault ${v.vault} skipped: ${e.message}`);
+        return null;
+      })
+    )
+  );
+  if (!pools.some(Boolean)) throw new Error('no vault could be read');
+  return pools.filter(Boolean);
+};
+
+// each chain is read on its own; the run fails only when both do
+const apy = async () => {
+  const chains = { sui: poolsFunction, pharos: pharosPools };
+  const names = Object.keys(chains);
+  const results = await Promise.allSettled(
+    Object.values(chains).map((read) => read())
+  );
+  results.forEach((r, i) => {
+    if (r.status === 'rejected')
+      console.error(`r25: ${names[i]} failed: ${r.reason?.message}`);
+  });
+  if (results.every((r) => r.status === 'rejected'))
+    throw new Error('r25: all chains failed');
+  return results.flatMap((r) => r.value ?? []).filter(utils.keepFinite);
+};
+
 module.exports = {
   protocolId: '7766',
   timetravel: false,
-  apy: poolsFunction,
+  apy,
   apyWindowDays: APY_LOOKBACK_DAYS,
   url: 'https://www.r25.xyz/',
 };
