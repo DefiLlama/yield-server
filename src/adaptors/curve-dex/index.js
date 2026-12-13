@@ -569,7 +569,16 @@ const main = async () => {
   });
 
   return [
-    ...(await addMerklRewardApy(pools, 'curve', (p) => p.pool.split('-')[0])),
+    ...(await addMerklRewardApy(
+      pools,
+      'curve',
+      (p) => p.pool.split('-')[0],
+      undefined,
+      // apyReward here is gauge CRV inflation plus the gauge's own extra reward
+      // streams, read from the Curve API. Merkl campaigns are paid outside the
+      // gauge, so a campaign paying another token is extra yield on the pool.
+      { addDisjointRewards: true }
+    )),
     ...stellarPools,
   ];
 };
