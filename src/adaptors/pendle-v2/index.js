@@ -245,7 +245,30 @@ async function fetchPoolsVolumes(chain, pools, routers) {
   })
 }
 
-async function poolApys(chainId, pools) {
+// Pendle folds the LP's share of every non-PENDLE incentive stream
+// (EXTERNAL_REWARD, PORTAL_INCENTIVE, DYNAMIC_INCENTIVE) into `aggregatedApy`
+// as `lpRewardApy`. /markets/active does not carry it and the per-market
+// endpoints are one call per market, so read every chain at once here.
+async function fetchLpIncentives() {
+  const { markets } = (
+    await axios.get('https://api-v2.pendle.finance/core/v1/markets/all')
+  ).data;
+
+  return Object.fromEntries(
+    markets.map((m) => {
+      const breakdown = m.lpRewardApyBreakdown ?? [];
+      return [
+        `${m.chainId}-${m.address.toLowerCase()}`,
+        {
+          apy: breakdown.reduce((acc, x) => acc + x.absoluteApy, 0) * 100,
+          tokens: [...new Set(breakdown.map((x) => splitId(x.asset).address))],
+        },
+      ];
+    })
+  );
+}
+
+async function poolApys(chainId, pools, lpIncentives) {
   // support swap volumes on pool
   const poolWithVolumes = chains[chainId].disabledVolume
     ? pools
@@ -255,17 +278,31 @@ async function poolApys(chainId, pools) {
       });
 
   return poolWithVolumes.map((p) => {
-    const apyReward = p.details.pendleApy * 100;
+    const incentives = lpIncentives[`${chainId}-${p.address.toLowerCase()}`];
+    if (!incentives) {
+      console.warn(
+        `pendle-v2: no incentive breakdown for ${chains[chainId].chainName} ${p.address}, its apyBase may still include incentives`
+      );
+    }
+    const incentiveApy = incentives?.apy ?? 0;
+    const pendleApy = p.details.pendleApy * 100;
+    const apyReward = pendleApy + incentiveApy;
     return {
       pool: p.address,
       chain: utils.formatChain(chains[chainId].chainName),
       project: 'pendle-v2',
       symbol: p.name,
       tvlUsd: p.details.liquidity,
-      apyBase: (p.details.aggregatedApy - p.details.pendleApy) * 100,
+      apyBase:
+        (p.details.aggregatedApy - p.details.pendleApy) * 100 - incentiveApy,
       ...(apyReward > 0 && {
         apyReward,
-        rewardTokens: [chains[chainId].PENDLE],
+        rewardTokens: [
+          ...(pendleApy > 0 ? [chains[chainId].PENDLE] : []),
+          ...(incentives?.tokens ?? []).filter(
+            (t) => t.toLowerCase() !== chains[chainId].PENDLE.toLowerCase()
+          ),
+        ],
       }),
       underlyingTokens: [splitId(p.pt).address, splitId(p.sy).address].map(resolveToken),
       searchTokenOverride: resolveToken(splitId(p.underlyingAsset).address),
@@ -298,6 +335,7 @@ function ptApys(chainId, pools) {
 async function apy() {
   const date = new Date();
   const poolsFiltered = [];
+  const lpIncentives = await fetchLpIncentives();
 
   await Promise.all(
     Object.keys(chains).map(async (chainId) => {
@@ -306,7 +344,7 @@ async function apy() {
           `https://api-v2.pendle.finance/core/v1/${chainId}/markets/active`
         )
       ).data.markets;
-      const poolApysList = await poolApys(chainId, pools)
+      const poolApysList = await poolApys(chainId, pools, lpIncentives)
       const ptApysList = ptApys(chainId, pools)
 
       const yieldPools = [poolApysList, ptApysList]
