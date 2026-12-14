@@ -107,7 +107,7 @@ const getLtLlpPool = async (timestamp) => {
     pricePerShare: current,
     underlyingTokens: [USDC],
     token: VAULT,
-    poolMeta: 'Lighter Vault',
+    poolMeta: 'ltLLP',
     url: URL,
   };
 };
