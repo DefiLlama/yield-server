@@ -86,10 +86,7 @@ function createRestReader(apiKey) {
   async function market(row) {
     if (!row.collateral_asset?.symbol) return null;
     const path = `/v0/blue/markets/${row.chain_id}:${row.market_id}`;
-    const [history, liquidity] = await Promise.all([
-      get(`${path}/state/history`, { lookback: 'one_day' }),
-      get(`${path}/liquidity`),
-    ]);
+    const history = await get(`${path}/state/history`, { lookback: 'one_day' });
     const latest = history.data.reduce(
       (result, point) => point.total_collateral_assets != null &&
         (!result || point.timestamp > result.timestamp) ? point : result,
@@ -108,7 +105,6 @@ function createRestReader(apiKey) {
       lltv: row.lltv_wad,
       loanAsset: marketAsset(row.loan_asset),
       collateralAsset: collateral,
-      reallocatableLiquidityAssets: liquidity.data.reallocatable_liquidity,
       // TODO: Use current collateral, market warnings and reward-adjusted borrow APY
       // with reward tokens once a supported REST response serves them.
       state: {
@@ -116,6 +112,8 @@ function createRestReader(apiKey) {
         borrowApy: row.borrow_apy,
         supplyAssetsUsd: row.supply_assets_usd,
         borrowAssetsUsd: row.outstanding_loans_usd,
+        // Core /liquidity computes Public Allocator V2 capacity, not the
+        // legacy shared liquidity used by the scheduled adapter.
         liquidityAssetsUsd: row.liquidity_assets_usd,
       },
     };

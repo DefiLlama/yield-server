@@ -205,12 +205,6 @@ const apy = async () => {
       ) {
         return null;
       }
-      const reallocatableLiquidityUsd =
-        (Number(market.reallocatableLiquidityAssets || 0) /
-          10 ** Number(market.loanAsset?.decimals || 0)) *
-        Number(market.loanAsset?.price?.usd || 0);
-      const availableBorrowUsd =
-        (market.state.liquidityAssetsUsd ?? 0) + reallocatableLiquidityUsd;
 
       return {
         pool: `morpho-blue-${market.uniqueKey}-${chain}`,
@@ -224,7 +218,7 @@ const apy = async () => {
         apyBaseBorrow: market.state.borrowApy * 100,
         totalSupplyUsd: market.state.collateralAssetsUsd ?? undefined,
         totalBorrowUsd: market.state.borrowAssetsUsd ?? 0,
-        availableBorrowUsd,
+        availableBorrowUsd: market.state.liquidityAssetsUsd ?? undefined,
         debtCeilingUsd:
           market.state.supplyAssetsUsd - market.state.borrowAssetsUsd,
         ltv: market.lltv / 1e18,

@@ -13,6 +13,7 @@ test('follows market cursors, prices indexed collateral and enforces the vault f
     chain_id: 137,
     market_id: market,
     lltv_wad: '860000000000000000',
+    liquidity_assets_usd: 20000,
     collateral_asset: { address: addr, symbol: 'USDC', decimals: 6, price_usd: 2 },
   };
   const get = jest.fn(async (url, { params }) => {
@@ -30,7 +31,6 @@ test('follows market cursors, prices indexed collateral and enforces the vault f
         { timestamp: 3, total_collateral_assets: null },
         { timestamp: 2, total_collateral_assets: '3000000' },
       ] },
-      [`${path}/liquidity`]: { data: { reallocatable_liquidity: '500' } },
       [`/v0/tokens/137:${addr}`]: { data: { decimals: 6 } },
       [`/v0/tokens/137:${addr}/price`]: { data: { price: 2 } },
       [`/v0/vaults-v1/137:${addr}/state`]: { data: { total_assets: '4999999999' } },
@@ -51,8 +51,7 @@ test('follows market cursors, prices indexed collateral and enforces the vault f
   }));
   expect(borrow).toMatchObject([{
     uniqueKey: market,
-    reallocatableLiquidityAssets: '500',
-    state: { collateralAssetsUsd: 6 },
+    state: { collateralAssetsUsd: 6, liquidityAssetsUsd: 20000 },
   }]);
   expect(earnV1).toEqual([]);
   expect(earnV2).toMatchObject([{
