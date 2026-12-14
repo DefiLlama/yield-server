@@ -1,9 +1,8 @@
-const { request, gql } = require('graphql-request');
 const sdk = require('@defillama/sdk');
 const { addMerklRewardApy } = require('../merkl/merkl-additional-reward');
 const { getMerklRewardsForChain } = require('../merkl/merkl-by-identifier');
+const { createRestReader } = require('./rest');
 
-const GRAPH_URL = 'https://api.morpho.org/graphql';
 const CHAINS = {
   ethereum: 1,
   base: 8453,
@@ -32,177 +31,6 @@ const CHAIN_URL_SLUG = {
 };
 
 const getChainSlug = (chain) => CHAIN_URL_SLUG[chain] || chain;
-
-/**
- * IMPORTANT: This adapter handles the morpho-v1 related protocol which includes:
- * - Morpho Market V1 (formerly Morpho Blue markets) → borrow pools
- * - Morpho Vault V1 (formerly MetaMorpho vaults) → earn pools
- * - Morpho Vault V2 allocating into either Morpho Vault V1 or Morpho Market V1 → earn pools
- *
- * Morpho Vault V2 allocates through adapters to Vault V1 and Market V1 ONLY for now.
- *
- * For more details on field definitions, see: https://api.morpho.org/graphql
- */
-
-const gqlQueries = {
-  marketsData: gql`
-    query GetYieldsData($chainId: Int!, $skip: Int!) {
-      markets(
-        first: 100
-        skip: $skip
-        orderBy: SupplyAssetsUsd
-        orderDirection: Desc
-        where: { chainId_in: [$chainId], listed: true }
-      ) {
-        items {
-          uniqueKey: marketId
-          lltv
-          reallocatableLiquidityAssets
-          warnings {
-            level
-          }
-          loanAsset {
-            address
-            symbol
-            price { usd }
-            decimals
-          }
-          collateralAsset {
-            address
-            symbol
-            price { usd }
-            decimals
-          }
-          state {
-            supplyApy
-            borrowApy
-            netSupplyApy
-            netBorrowApy
-            supplyAssets
-            borrowAssets
-            collateralAssets
-            collateralAssetsUsd
-            supplyAssetsUsd
-            borrowAssetsUsd
-            liquidityAssetsUsd
-            rewards {
-              borrowApr
-              asset {
-                address
-              }
-            }
-          }
-        }
-      }
-    }
-  `,
-  metaMorphoVaults: gql`
-    query GetVaultsData($chainId: Int!, $skip: Int!) {
-      vaults(
-        first: 100
-        skip: $skip
-        orderBy: TotalAssetsUsd
-        orderDirection: Desc
-        where: {
-          chainId_in: [$chainId]
-          totalAssetsUsd_gte: 10000
-          listed: true
-        }
-      ) {
-        items {
-          chain {
-            id
-          }
-          address
-          name
-          symbol
-          warnings {
-            level
-            type
-          }
-          asset {
-            address
-            decimals
-          }
-          state {
-            totalAssets
-            totalAssetsUsd
-            netApyDay: avgNetApy(lookback: ONE_DAY)
-            baseApyDay: avgNetApyExcludingRewards(lookback: ONE_DAY)
-            totalSupply
-            allocation {
-              supplyAssetsUsd
-              market {
-                uniqueKey: marketId
-                state {
-                  rewards {
-                    asset {
-                      address
-                    }
-                    supplyApr
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-  `,
-  vaultV2s: gql`
-    query GetVaultV2Data($chainId: Int!, $skip: Int!) {
-      vaultV2s(
-        first: 100
-        skip: $skip
-        where: {
-          chainId_in: [$chainId]
-          totalAssetsUsd_gte: 10000
-          listed: true
-        }
-      ) {
-        items {
-          address
-          symbol
-          name
-          warnings {
-            level
-            type
-          }
-          asset {
-            address
-          }
-          chain {
-            id
-          }
-          totalAssetsUsd
-          netApyDay: avgNetApy(lookback: ONE_DAY)
-          baseApyDay: avgNetApyExcludingRewards(lookback: ONE_DAY)
-          rewards {
-            asset {
-              address
-            }
-            supplyApr
-          }
-          adapters {
-            items {
-              type
-            }
-          }
-        }
-      }
-    }
-  `,
-};
-
-const isNegligible = (part, total, threshold = 0.01) => {
-  // "part is negligible relative to total" <=> |part| / |total| < threshold
-  const denom = Math.abs(total);
-  if (denom === 0) {
-    // If total is 0, treat any non-zero part as non-negligible.
-    return Math.abs(part) === 0;
-  }
-  return Math.abs(part) / denom < threshold;
-};
 
 // Drop pools whose 1d-realized APY exceeds this — broken liquidity adapters
 // can return constant 1000%+ values across every Morpho field.
@@ -269,24 +97,11 @@ const getExpiredPTAddresses = async (ptMarkets, chain) => {
 
 // Allowed adapter types for Vault V2
 // Vault V2 only allocates to Vault V1 (MetaMorpho) and Market V1
-const ALLOWED_ADAPTER_TYPES = ['MetaMorpho', 'MorphoMarketV1'];
-
-const hasRedWarning = (item) =>
-  item.warnings?.some((warning) => warning.level === 'RED');
-
-const isDepositDisabled = (item) =>
-  item.warnings?.some((warning) => warning.type === 'deposit_disabled');
-
-// Vaults reviewed and kept despite a RED warning: deposit_disabled (at cap) and
-// invalid_name/invalid_symbol don't stop holders earning the reported APY.
-const RED_WARNING_ALLOWLIST = new Set([
-  '0xbeeff033f34c046626b8d0a041844c5d1a5409dd',
-  '0x4ff4186188f8406917293a9e01a1ca16d3cf9e59',
-  '0x78b18e07dc43017fceaabad0751d6464c0f56b25',
-]);
-
-const isAllowlisted = (item) =>
-  RED_WARNING_ALLOWLIST.has(item.address?.toLowerCase());
+const ALLOWED_ADAPTER_TYPES = [
+  'morpho_vault_v1',
+  'morpho_market_v1',
+  'morpho_market_v1_v2',
+];
 
 const MIN_MERKL_WHITELIST_ELIGIBLE_TVL_USD = 100_000;
 
@@ -304,34 +119,12 @@ const buildVaultV2Pools = (earnV2, chain) =>
     // Filter vaults to only include those with allowed adapter types
     .filter((vault) => {
       // Check if vault has adapters
-      if (!vault.adapters?.items || vault.adapters.items.length === 0) {
-        return false;
-      }
-      // Check if all adapters are of allowed types
-      return vault.adapters.items.every((adapter) =>
-        ALLOWED_ADAPTER_TYPES.includes(adapter.type)
-      );
+      return vault.adapterKinds.length > 0 &&
+        vault.adapterKinds.every((kind) => ALLOWED_ADAPTER_TYPES.includes(kind));
     })
     .map((vault) => {
-      const netApy = sanitizeApyPct(vault.netApyDay);
-      if (netApy == null) return null;
-
-      const totalRewardApr =
-        vault.rewards?.reduce(
-          (sum, reward) => sum + (reward.supplyApr > 0 ? reward.supplyApr : 0),
-          0
-        ) || 0;
-      const rewardsAreNegligible = isNegligible(totalRewardApr, vault.netApyDay);
-
-      const rewardTokens = rewardsAreNegligible
-        ? []
-        : (vault.rewards || [])
-            .filter((reward) => reward.supplyApr > 0)
-            .map((reward) => reward.asset.address.toLowerCase());
-      const rewardComponent = rewardsAreNegligible ? 0 : totalRewardApr;
-
-      const apyReward = rewardComponent * 100;
-      const apyBase = Math.max(netApy - rewardComponent * 100, 0);
+      const apyBase = sanitizeApyPct(vault.baseApyDay);
+      if (apyBase == null) return null;
 
       return {
         pool: `morpho-vault-v2-${vault.address}-${chain}`,
@@ -342,92 +135,27 @@ const buildVaultV2Pools = (earnV2, chain) =>
         tvlUsd: vault.totalAssetsUsd || 0,
         underlyingTokens: [vault.asset.address],
         url: `https://app.morpho.org/${getChainSlug(chain)}/vault/${vault.address}`,
-        apyReward,
-        rewardTokens,
-        frozen: isDepositDisabled(vault),
       };
     })
     .filter(Boolean);
 
-const fetchChainData = async (chainId) => {
-  const fetchPage = async (query, variables, key) => {
-    try {
-      return await request(GRAPH_URL, query, variables);
-    } catch (error) {
-      // GraphQL may return partial data alongside errors — surface it only
-      // when the expected key is present; otherwise fail so the chain is skipped.
-      if (error.response?.data?.[key]) return error.response.data;
-      throw error;
-    }
-  };
-
-  const fetchAll = async (query, key) => {
-    const all = [];
-    let skip = 0;
-    while (true) {
-      let response;
-      try {
-        response = await fetchPage(query, { chainId, skip }, key);
-      } catch (error) {
-        // Mid-pagination failures (e.g. upstream 504 on a later page) shouldn't
-        // discard pages we've already gathered — keep what we have and log.
-        if (all.length > 0) {
-          console.error(
-            `morpho-v1: ${key} pagination failed for chainId ${chainId} at skip=${skip} after ${all.length} items: ${error.message}`
-          );
-          return all;
-        }
-        throw error;
-      }
-      const page = response[key];
-      if (!page?.items?.length) break;
-      all.push(...page.items);
-      skip += 100;
-    }
-    return all;
-  };
-
-  // Run the three dataset queries independently so a single failure doesn't
-  // discard the successful ones for this chain.
-  const datasets = ['vaults', 'vaultV2s', 'markets'];
-  const results = await Promise.allSettled([
-    fetchAll(gqlQueries.metaMorphoVaults, 'vaults'),
-    fetchAll(gqlQueries.vaultV2s, 'vaultV2s'),
-    fetchAll(gqlQueries.marketsData, 'markets'),
-  ]);
-
-  const [vaults, vaultV2s, markets] = results.map((r, i) => {
-    if (r.status === 'rejected') {
-      console.error(
-        `morpho-v1: ${datasets[i]} query failed for chainId ${chainId}: ${r.reason?.message}`
-      );
-      return [];
-    }
-    return r.value;
-  });
-
-  return {
-    earnV1: vaults.filter(
-      (v) => v.state !== null && (!hasRedWarning(v) || isAllowlisted(v))
-    ),
-    earnV2: vaultV2s.filter((v) => !hasRedWarning(v) || isAllowlisted(v)),
-    borrow: markets.filter((m) => !hasRedWarning(m)),
-  };
-};
 
 const apy = async () => {
+  // Public REST does not yet expose the full eligibility and reward data.
+  // Do not allow this preview to replace the scheduled feed.
+  const chains = process.env.MORPHO_REST_PREVIEW_CHAINS?.split(',').map(
+    (chain) => chain.trim()
+  );
+  if (!chains?.length || chains.some((chain) => !Object.hasOwn(CHAINS, chain))) {
+    throw new Error(
+      'Morpho REST parity is incomplete; set MORPHO_REST_PREVIEW_CHAINS to explicit chain keys for local testing'
+    );
+  }
+  const { fetchChainData } = createRestReader(process.env.MORPHO_API_KEY);
   let pools = [];
 
-  for (const [chain, chainId] of Object.entries(CHAINS)) {
-    let chainData;
-    try {
-      chainData = await fetchChainData(chainId);
-    } catch (error) {
-      console.error(
-        `morpho-v1: skipping ${chain} (chainId ${chainId}): ${error.message}`
-      );
-      continue;
-    }
+  for (const chain of new Set(chains)) {
+    const chainData = await fetchChainData(CHAINS[chain]);
     const { earnV1, earnV2, borrow } = chainData;
 
     // Look up on-chain expiry for PT collateral tokens
@@ -436,44 +164,10 @@ const apy = async () => {
     );
     const expiredPTAddresses = await getExpiredPTAddresses(ptMarkets, chain);
 
-    const OP_REWARD_OVERRIDE_VAULT =
-      '0xc30ce6a5758786e0f640cc5f881dd96e9a1c5c59';
-    const OP_TOKEN = '0x4200000000000000000000000000000000000042';
-
     const earnV1Pools = earnV1
       .map((vault) => {
-        const additionalRewardTokens = new Set();
-        vault.state.allocation.forEach((allocatedMarket) => {
-          if (allocatedMarket.supplyAssetsUsd > 0) {
-            allocatedMarket.market.state?.rewards?.forEach((rw) => {
-              if (rw.supplyApr > 0) {
-                additionalRewardTokens.add(rw.asset.address.toLowerCase());
-              }
-            });
-          }
-        });
-
-        const baseApy = sanitizeApyPct(vault.state.baseApyDay);
-        const netApy = sanitizeApyPct(vault.state.netApyDay);
-        if (baseApy == null) return null;
-
-        const rewardsApy =
-          netApy != null ? Math.max(netApy - baseApy, 0) : 0;
-        const isNegligibleApy =
-          netApy == null || isNegligible(rewardsApy / 100, netApy / 100);
-
-        let rewardTokens = isNegligibleApy ? [] : [...additionalRewardTokens];
-        let apyReward = rewardTokens.length === 0 ? 0 : rewardsApy;
-        let apyBase = rewardTokens.length === 0 ? (netApy ?? baseApy) : baseApy;
-
-        if (
-          vault.address.toLowerCase() === OP_REWARD_OVERRIDE_VAULT &&
-          rewardsApy > 0
-        ) {
-          rewardTokens = [OP_TOKEN];
-          apyReward = rewardsApy;
-          apyBase = baseApy;
-        }
+        const apyBase = sanitizeApyPct(vault.state.baseApyDay);
+        if (apyBase == null) return null;
 
         // MetaMorpho shares are always 18-dec; assets aren't.
         const assetDecimals = Number(vault.asset.decimals);
@@ -497,9 +191,6 @@ const apy = async () => {
           pricePerShare,
           underlyingTokens: [vault.asset.address],
           url: `https://app.morpho.org/${getChainSlug(chain)}/vault/${vault.address}`,
-          apyReward,
-          rewardTokens,
-          frozen: isDepositDisabled(vault),
         };
       })
       .filter(Boolean);
@@ -514,15 +205,6 @@ const apy = async () => {
       ) {
         return null;
       }
-      const rewardTokens = market.state.rewards
-        .filter((reward) => reward.borrowApr > 0)
-        .map((reward) => reward.asset.address);
-
-      const apyRewardBorrow =
-        Math.max(
-          0,
-          (market.state.borrowApy || 0) - (market.state.netBorrowApy || 0)
-        ) * 100;
       const reallocatableLiquidityUsd =
         (Number(market.reallocatableLiquidityAssets || 0) /
           10 ** Number(market.loanAsset?.decimals || 0)) *
@@ -551,8 +233,6 @@ const apy = async () => {
         borrowable: market.lltv > 0,
         borrowMarketOnly: true,
         url: `https://app.morpho.org/${getChainSlug(chain)}/market/${market.uniqueKey}`,
-        apyRewardBorrow,
-        rewardTokens: apyRewardBorrow > 0 ? rewardTokens : [],
       };
     });
 
