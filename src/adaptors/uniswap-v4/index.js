@@ -71,8 +71,8 @@ const STATE_VIEWS = {
 // robinhood's v4 subgraph is deployed to goldsky (Uniswap/v4-subgraph#87) but
 // has no public endpoint (#97), so its pools come from the PoolManager's
 // Initialize logs. nearly all of the chain's v4 pools are launchpad tokens;
-// only pools quoted in these tokens are read, and kept when one side is a
-// Robinhood stock token
+// pools whose currency1 is a Robinhood stock token or one of these quote tokens
+// are read, and kept when both sides are, at least one of them a stock
 const ONCHAIN_CHAINS = {
   robinhood: {
     poolManager: POOL_MANAGERS.robinhood,
@@ -309,8 +309,7 @@ const isStockPair = ({ args }, stocks, quotes) => {
   );
 };
 
-// one pool per id across the scans (a stock/SPY-USDG pair is in two of them, a
-// range boundary can repeat a log)
+// one pool per id
 const stockPoolsFromLogs = (logs, stocks, quotes) => {
   const byId = {};
   for (const log of logs) {
@@ -921,73 +920,10 @@ const fetchSwapTotals = async (
   return totalsByPoolId;
 };
 
-// getEventLogs halves its window on a full response and never widens it again,
-// so a range per request keeps one dense stretch of launchpad pools from
-// slowing the rest. on the public rpc (2026-12-05), eight at a time, one quote
-// token after another: 2M-block ranges took 10 minutes, 10M-block ones 18
-const INITIALIZE_RANGE = 2000000;
 const INITIALIZE_INTERFACE = new ethers.utils.Interface([INITIALIZE_EVENT]);
 const INITIALIZE_TOPIC = INITIALIZE_INTERFACE.getEventTopic('Initialize');
 // an indexed address topic is the address left-padded to 32 bytes
 const topicAddress = (topic) => ethers.utils.hexDataSlice(topic, 12);
-
-// each quote token in either currency slot; native ETH sorts first, so it is
-// always currency0. `keep` runs on each range as it arrives, on currency0 and
-// currency1 read from the raw topics (both are indexed), and only the logs it
-// keeps are decoded: the ETH scan alone is ~580k launchpad pools, too many to
-// hold, and decoding them all was most of the scan's cpu. a range that fails,
-// or would start after `deadline`, rejects the whole scan rather than publish
-// part of the chain's pools
-const scanInitialize = async (
-  chainString,
-  config,
-  toBlock,
-  keep = () => true,
-  fromBlock = config.fromBlock,
-  deadline = Infinity
-) => {
-  const ranges = [];
-  for (let start = fromBlock; start <= toBlock; start += INITIALIZE_RANGE)
-    ranges.push([start, Math.min(start + INITIALIZE_RANGE - 1, toBlock)]);
-  const topicSets = Object.values(config.quoteTokens).flatMap((quote) => {
-    const topic = ethers.utils.hexZeroPad(quote, 32).toLowerCase();
-    const currency0 = [INITIALIZE_TOPIC, null, topic];
-    return quote === ethers.constants.AddressZero
-      ? [currency0]
-      : [currency0, [INITIALIZE_TOPIC, null, null, topic]];
-  });
-  const logs = await sdk.util.runInPromisePool({
-    items: topicSets.flatMap((topics) =>
-      ranges.map((range) => [topics, range])
-    ),
-    concurrency: 8,
-    processor: async ([topics, [start, end]]) => {
-      if (Date.now() > deadline) throw new Error('time limit reached');
-      const logs = await sdk.getEventLogs({
-        target: config.poolManager,
-        chain: chainString,
-        fromBlock: start,
-        toBlock: end,
-        topics,
-        skipCache: true,
-      });
-      return logs
-        .filter((log) =>
-          keep({
-            args: {
-              currency0: topicAddress(log.topics[2]),
-              currency1: topicAddress(log.topics[3]),
-            },
-          })
-        )
-        .map((log) => ({
-          ...log,
-          args: INITIALIZE_INTERFACE.parseLog(log).args,
-        }));
-    },
-  });
-  return logs.flat();
-};
 
 // the subgraph prices a hook pool's fees at the dynamic-fee flag itself
 // (0x800000 ppm, ~839% of volume). the Swap logs carry what each swap paid, so
@@ -1214,7 +1150,7 @@ const withTokenMeta = async (chainString, pools) => {
 // live run only: the pools come from the Initialize logs up to the current
 // block, and fees from the last completed UTC day of Swap logs, priced as in
 // topLvlFallback
-const onchainPools = async (chainString, config, deadline) => {
+const onchainPools = async (chainString, config) => {
   const today = Math.floor(Date.now() / 1000 / 86400);
   const previousDay = (today - 1) * 86400;
   const [stocks, head, dayStart] = await Promise.all([
@@ -1226,18 +1162,46 @@ const onchainPools = async (chainString, config, deadline) => {
     dayStart.timestamp < previousDay ? dayStart.block + 1 : dayStart.block;
 
   const quotes = Object.values(config.quoteTokens);
-  const candidates = stockPoolsFromLogs(
-    await scanInitialize(
-      chainString,
-      config,
-      head.number,
-      (log) => isStockPair(log, stocks, quotes),
-      config.fromBlock,
-      deadline
-    ),
-    stocks,
-    quotes
-  ).filter((pool) => isCandidateFee(pool.feeTier));
+  // a kept pool has both sides in stocks or quotes and currency0 < currency1,
+  // so native ETH is never currency1 and filtering currency1 alone finds them.
+  // the indexer runs one query per topic, five at a time per call
+  const currency1Topics = [...new Set([...stocks, ...quotes])]
+    .filter((token) => token !== ethers.constants.AddressZero)
+    .map((token) => ethers.utils.hexZeroPad(token, 32).toLowerCase());
+  const initializeLogs = await Promise.all(
+    _.chunk(currency1Topics, Math.ceil(currency1Topics.length / 2)).map(
+      (topics) =>
+        sdk.getEventLogs({
+          target: config.poolManager,
+          chain: chainString,
+          topics: [INITIALIZE_TOPIC, null, null, topics],
+          fromBlock: config.fromBlock,
+          toBlock: head.number,
+          limit: 25000,
+          skipCache: true,
+        })
+    )
+  );
+  // ~92% are launchpad pools quoted in a stock or USDG: only the logs kept on
+  // the raw topics are decoded
+  const stockLogs = initializeLogs
+    .flat()
+    .filter((log) =>
+      isStockPair(
+        {
+          args: {
+            currency0: topicAddress(log.topics[2]),
+            currency1: topicAddress(log.topics[3]),
+          },
+        },
+        stocks,
+        quotes
+      )
+    )
+    .map((log) => ({ ...log, args: INITIALIZE_INTERFACE.parseLog(log).args }));
+  const candidates = stockPoolsFromLogs(stockLogs, stocks, quotes).filter(
+    (pool) => isCandidateFee(pool.feeTier)
+  );
 
   const { output: liquidity } = await sdk.api.abi.multiCall({
     chain: chainString,
@@ -1302,11 +1266,10 @@ const onchainDayYield = (pool, totals, fullDay) => {
   return { volumeUsd1d, apyBase };
 };
 
-// the scan reads every Initialize log since the chain's first v4 block, from
-// the sdk's v4 indexer where its settings are set and over rpc otherwise.
-// main awaits every chain together, so past this limit the chain is left out
-// of that run and the scan stops starting ranges
-const ONCHAIN_TIME_LIMIT_MS = 600 * 1000;
+// yield-server-v2 kills the whole adapter after ADAPTER_TIMEOUT_MS (120s by
+// default), which would drop every uniswap-v4 chain, so past this limit only
+// the onchain chain is left out of that run
+const ONCHAIN_TIME_LIMIT_MS = 90 * 1000;
 
 const topLvlOnchain = async (
   chainString,
@@ -1321,10 +1284,7 @@ const topLvlOnchain = async (
     );
   });
   try {
-    return await Promise.race([
-      onchainPools(chainString, config, Date.now() + timeLimitMs),
-      timeLimit,
-    ]);
+    return await Promise.race([onchainPools(chainString, config), timeLimit]);
   } catch (e) {
     console.log(`${chainString} onchain`, e);
     return [];
