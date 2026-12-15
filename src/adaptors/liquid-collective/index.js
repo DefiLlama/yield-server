@@ -45,9 +45,7 @@ const apy = async () => {
   const exchangeRateNow = rateNow / 1e18;
 
   const priceKey = 'ethereum:0x0000000000000000000000000000000000000000';
-  const ethPrice = (await getPriceApiData(`/prices/current/${priceKey}`)).coins[
-    priceKey
-  ]?.price;
+  const ethPrice = (await getPriceApiData(`/prices/current/${priceKey}`)).coins[priceKey]?.price;
 
   const tvl =
     (
