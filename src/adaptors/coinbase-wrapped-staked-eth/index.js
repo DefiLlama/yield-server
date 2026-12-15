@@ -44,9 +44,7 @@ const getApy = async () => {
   const apyBase7d = ((rateNow - rate7d) / rate7d) * (YEAR / elapsed) * 100;
 
   const priceKey = 'ethereum:0x0000000000000000000000000000000000000000';
-  const ethPrice = (await getPriceApiData(`/prices/current/${priceKey}`)).coins[
-    priceKey
-  ]?.price;
+  const ethPrice = (await getPriceApiData(`/prices/current/${priceKey}`)).coins[priceKey]?.price;
   const exchangeRate = rateNow / 1e18;
 
   return [
