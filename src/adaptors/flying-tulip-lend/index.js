@@ -182,7 +182,7 @@ const apy = async () => {
         const maxRatio =
           (1 - hfSafeGate * mmCollateral) / (1 + hfSafeGate * minBorrowMm);
         ltv =
-          maxRatio > 0 ? Number(Math.min(1, maxRatio).toFixed(4)) : 0;
+          maxRatio > 0 ? Math.floor(Math.min(1, maxRatio) * 10000) / 10000 : 0;
       }
 
       const apyBase = Number.isFinite(Number(asset.supplyApyPct))
