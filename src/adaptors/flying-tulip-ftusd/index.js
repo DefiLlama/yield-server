@@ -198,7 +198,7 @@ const apy = async () => {
   const ssftTvlUsd = Number(ssftTotalAssets.output) / 1e6;
   const ssftPricePerShare = Number(ssftNowAssets.output) / SSFT_PPS_SCALE;
 
-  let ssftApyBase = 0;
+  let ssftApyBase = null;
   try {
     const pastTs =
       latestEthBlock.timestamp - SSFT_WINDOW_DAYS * SECONDS_PER_DAY;
@@ -215,28 +215,32 @@ const apy = async () => {
     const pastPps = Number(ssftPastAssets.output) / SSFT_PPS_SCALE;
     const elapsedDays =
       (latestEthBlock.timestamp - pastBlock.timestamp) / SECONDS_PER_DAY;
-    if (pastPps > 0 && ssftPricePerShare > pastPps && elapsedDays > 0) {
+    if (pastPps > 0 && elapsedDays > 0) {
       ssftApyBase =
-        (Math.pow(ssftPricePerShare / pastPps, 365 / elapsedDays) - 1) * 100;
+        ssftPricePerShare > pastPps
+          ? (Math.pow(ssftPricePerShare / pastPps, 365 / elapsedDays) - 1) * 100
+          : 0;
     }
   } catch (_) {
-    ssftApyBase = 0;
+    ssftApyBase = null;
   }
 
-  pools.push({
-    pool: `${SSFT_USD_ETH}-ethereum`.toLowerCase(),
-    token: SSFT_USD_ETH,
-    chain: 'Ethereum',
-    project: 'flying-tulip-ftusd',
-    symbol: 'ssftUSD',
-    tvlUsd: ssftTvlUsd,
-    apyBase: ssftApyBase,
-    pricePerShare: ssftPricePerShare,
-    underlyingTokens: [FTUSD],
-    poolMeta: 'auto-compounding staked ftUSD',
-    isIntrinsicSource: true,
-    url: 'https://flyingtulip.com/ftusd/loop/?chainId=1',
-  });
+  if (ssftApyBase !== null) {
+    pools.push({
+      pool: `${SSFT_USD_ETH}-ethereum`.toLowerCase(),
+      token: SSFT_USD_ETH,
+      chain: 'Ethereum',
+      project: 'flying-tulip-ftusd',
+      symbol: 'ssftUSD',
+      tvlUsd: ssftTvlUsd,
+      apyBase: ssftApyBase,
+      pricePerShare: ssftPricePerShare,
+      underlyingTokens: [FTUSD],
+      poolMeta: 'auto-compounding staked ftUSD',
+      isIntrinsicSource: true,
+      url: 'https://flyingtulip.com/ftusd/loop/?chainId=1',
+    });
+  }
 
   return pools;
 };
