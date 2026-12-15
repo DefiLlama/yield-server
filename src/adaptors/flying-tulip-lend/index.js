@@ -37,6 +37,7 @@ const CHAINS = {
 
 const ABI = {
   pmConfig: 'function config() view returns (address)',
+  marginHfSafeBps: 'function marginHfSafeBps() view returns (uint16)',
   assetState:
     'function assetState(address) view returns (uint256 cash, uint256 borrows, uint256 reserves, uint256 utilWad)',
   getAssetCfg:
@@ -105,7 +106,7 @@ const apy = async () => {
       })
     ).output;
 
-    const [statesRes, cfgsRes] = await Promise.all([
+    const [statesRes, cfgsRes, hfSafeRes] = await Promise.all([
       sdk.api.abi.multiCall({
         target: lendingLens,
         abi: ABI.assetState,
@@ -120,7 +121,23 @@ const apy = async () => {
         chain: sdkChain,
         permitFailure: true,
       }),
+      sdk.api.abi.call({
+        target: configRegistry,
+        abi: ABI.marginHfSafeBps,
+        chain: sdkChain,
+      }),
     ]);
+
+    const hfSafeGate = Number(hfSafeRes.output) / 10000;
+    let minBorrowMm = Infinity;
+    for (let i = 0; i < assets.length; i++) {
+      const assetCfg = cfgsRes.output[i]?.output;
+      if (!assetCfg || !assetCfg.enabled || !assetCfg.borrowable) continue;
+      const dMm = Number(assetCfg.mmBps ?? assets[i].mmBps ?? 0) / 10000;
+      if (Number.isFinite(dMm) && dMm >= 0 && dMm < minBorrowMm) {
+        minBorrowMm = dMm;
+      }
+    }
 
     for (let i = 0; i < assets.length; i++) {
       const asset = assets[i];
@@ -152,10 +169,21 @@ const apy = async () => {
 
       const mmBps = Number(assetCfg.mmBps ?? asset.mmBps ?? 0);
       const isCollateral = Boolean(assetCfg.collateral);
-      const ltv =
-        isCollateral && mmBps >= 0 && mmBps <= 10000
-          ? Number(((10000 - mmBps) / 10000).toFixed(4))
-          : 0;
+      let ltv = 0;
+      if (
+        isCollateral &&
+        Number.isFinite(hfSafeGate) &&
+        hfSafeGate > 0 &&
+        Number.isFinite(minBorrowMm) &&
+        mmBps >= 0 &&
+        mmBps <= 10000
+      ) {
+        const mmCollateral = mmBps / 10000;
+        const maxRatio =
+          (1 - hfSafeGate * mmCollateral) / (1 + hfSafeGate * minBorrowMm);
+        ltv =
+          maxRatio > 0 ? Number(Math.min(1, maxRatio).toFixed(4)) : 0;
+      }
 
       const apyBase = Number.isFinite(Number(asset.supplyApyPct))
         ? Math.max(0, Number(asset.supplyApyPct))
