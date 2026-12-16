@@ -105,6 +105,22 @@ const resolveRewards = (candidates) => {
   return entry;
 };
 
+// A campaign that pays reward tokens the pool does not already list cannot be
+// the reward the adapter counted itself, so it is additional yield rather than
+// a duplicate. Overlapping tokens mean the adapter's own source already counts
+// the campaign (stake-dao-yield reports the Merkl token in its API apr), and
+// with no tokens on either side there is nothing to tell the two apart, so
+// both of those keep being skipped.
+const paysOtherRewardTokens = (pool, merklRewards) => {
+  const own = new Set(
+    (pool.rewardTokens || []).map((token) => token.toLowerCase())
+  );
+  if (!own.size || !merklRewards.rewardTokens.length) return false;
+  return !merklRewards.rewardTokens.some((token) =>
+    own.has(token.toLowerCase())
+  );
+};
+
 const PAGE_SIZE = 100;
 const MAX_PAGES = 50;
 
@@ -127,11 +143,16 @@ const fetchLiveOpportunities = async (protocolId) => {
   return opportunities;
 };
 
+// `addDisjointRewards` is for callers whose own reward source never includes
+// Merkl: their apyReward is a different stream, so a matched campaign adds to
+// it instead of being dropped. Callers whose apy already carries Merkl rewards
+// (pendle-v2 has them inside the Pendle API's aggregatedApy) must leave it off.
 exports.addMerklRewardApy = async (
   pools,
   protocolId,
   poolAddressGetter,
-  opportunityFilter
+  opportunityFilter,
+  { addDisjointRewards = false } = {}
 ) => {
   try {
     let opportunities;
@@ -187,15 +208,21 @@ exports.addMerklRewardApy = async (
       if (!candidates) return pool;
 
       const merklRewards = resolveRewards(candidates);
+      const addsOnTop =
+        addDisjointRewards && paysOtherRewardTokens(pool, merklRewards);
       const updated = { ...pool };
       let changed = false;
 
-      if (merklRewards.apyReward > 0 && !pool.apyReward) {
-        updated.apyReward = merklRewards.apyReward;
+      if (merklRewards.apyReward > 0 && (!pool.apyReward || addsOnTop)) {
+        updated.apyReward = (pool.apyReward || 0) + merklRewards.apyReward;
         changed = true;
       }
-      if (merklRewards.apyRewardBorrow > 0 && !pool.apyRewardBorrow) {
-        updated.apyRewardBorrow = merklRewards.apyRewardBorrow;
+      if (
+        merklRewards.apyRewardBorrow > 0 &&
+        (!pool.apyRewardBorrow || addsOnTop)
+      ) {
+        updated.apyRewardBorrow =
+          (pool.apyRewardBorrow || 0) + merklRewards.apyRewardBorrow;
         changed = true;
       }
       if (changed && merklRewards.rewardTokens.length) {
