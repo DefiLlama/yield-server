@@ -13,12 +13,16 @@ const APY_LOOKBACK_DAYS = 30;
 
 const PHAROS_USDC = '0xc879c018db60520f4355c26ed1a6d572cdac1815';
 const USDC_UNIT = 1e6;
+const CONVERT_TO_ASSETS =
+  'function convertToAssets(uint256) view returns (uint256)';
 // the four Earn vaults the R25 app lists; the quarterly vRPC vault is not, as other R25 vaults' escrows hold nearly all its shares
 // `share` is set where the vault keeps its share token in a separate contract
+// `escrow` is set where the vault keeps its assets in an escrow, which can hold shares of the other vaults
 const PHAROS_VAULTS = [
   {
     vault: '0xd0428799fbc35557834d33121ba4472692c8908a',
     share: '0xec47e6f3ef1e7bc8e00f670ac3d5016798fe44d0',
+    escrow: true,
     symbol: 'APC3M',
     poolMeta: 'Axil Prime 3M, 92-day lock-up',
     frozen: true, // app, 2026-12-12: deposit window is closed
@@ -26,6 +30,7 @@ const PHAROS_VAULTS = [
   {
     vault: '0x921974d7b1a2dbaccaf5ba893a3a1500638cea6b',
     share: '0x13282289b8b241cf16eb5b8bad401c7c2fdab0f8',
+    escrow: true,
     symbol: 'APT',
     poolMeta: 'Axil Pot',
   },
@@ -109,14 +114,13 @@ const poolsFunction = async () => {
   ];
 };
 
-const pharosVault = async (v, pastBlock, usdcPrice) => {
+const pharosVault = async (v, api, pastBlock, usdcPrice) => {
   const token = v.share || v.vault;
-  const api = new sdk.ChainApi({ chain: 'pharos' });
   const decimals = await api.call({ target: token, abi: 'erc20:decimals' });
   // assets for one whole share, now and APY_LOOKBACK_DAYS ago, as the app's 30D APY
   const shareCall = {
     target: v.vault,
-    abi: 'function convertToAssets(uint256) view returns (uint256)',
+    abi: CONVERT_TO_ASSETS,
     params: [(10n ** BigInt(decimals)).toString()],
   };
   const [totalAssets, rateNow, ratePast] = await Promise.all([
@@ -144,24 +148,61 @@ const pharosVault = async (v, pastBlock, usdcPrice) => {
   };
 };
 
+// assets of the vRPC shares held by the escrows of the vaults that were read, per vault; those are already in the escrow vault's TVL
+const escrowHeldAssets = async (api, pools) => {
+  const escrows = await api.multiCall({
+    abi: 'address:escrow',
+    calls: PHAROS_VAULTS.filter((v, i) => v.escrow && pools[i]).map(
+      (v) => v.vault
+    ),
+  });
+  return Promise.all(
+    PHAROS_VAULTS.map(async (v, i) => {
+      if (!pools[i] || v.escrow) return 0;
+      const held = await api.multiCall({
+        abi: 'erc20:balanceOf',
+        calls: escrows.map((owner) => ({ target: v.vault, params: owner })),
+      });
+      const shares = held.reduce((sum, balance) => sum + BigInt(balance), 0n);
+      if (shares === 0n) return 0;
+      return api.call({
+        target: v.vault,
+        abi: CONVERT_TO_ASSETS,
+        params: [shares.toString()],
+      });
+    })
+  );
+};
+
 const pharosPools = async () => {
   const now = Math.floor(Date.now() / 1000);
+  // one block for every current read: the escrow balances below must match the totalAssets they are part of
+  const api = new sdk.ChainApi({ chain: 'pharos' });
   const [[pastBlock], prices] = await Promise.all([
     utils.getBlocksByTime([now - APY_LOOKBACK_DAYS * DAY], 'pharos'),
     utils.getPriceApiCoins([`pharos:${PHAROS_USDC}`]),
+    api.getBlock(),
   ]);
   if (!(pastBlock > 0)) throw new Error('no block for the APY window');
   const usdcPrice = prices[`pharos:${PHAROS_USDC}`]?.price;
   if (!(usdcPrice > 0)) throw new Error('missing USDC price');
   const pools = await Promise.all(
     PHAROS_VAULTS.map((v) =>
-      pharosVault(v, pastBlock, usdcPrice).catch((e) => {
+      pharosVault(v, api, pastBlock, usdcPrice).catch((e) => {
         console.error(`r25: Pharos vault ${v.vault} skipped: ${e.message}`);
         return null;
       })
     )
   );
   if (!pools.some(Boolean)) throw new Error('no vault could be read');
+  // a skipped vault's escrow shares stay in the vRPC pools; if the escrow reads fail, the pools are kept as read
+  const held = await escrowHeldAssets(api, pools).catch((e) => {
+    console.error(`r25: escrow shares not subtracted: ${e.message}`);
+    return [];
+  });
+  held.forEach((assets, i) => {
+    if (assets > 0) pools[i].tvlUsd -= (assets / USDC_UNIT) * usdcPrice;
+  });
   return pools.filter(Boolean);
 };
 
