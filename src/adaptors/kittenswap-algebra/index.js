@@ -7,13 +7,17 @@ const MIN_TVL_USD = 10000;
 const SECONDS_PER_YEAR = 365 * 24 * 60 * 60;
 const COMMUNITY_FEE_DENOMINATOR = 1000;
 const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';
-const ANALYTICS_URL =
-  'https://api.goldsky.com/api/public/project_cmcxkn8h7pwwc01x30a5e6t39/subgraphs/cl-analytics-prod/v1.0.2/gn';
-const FARMING_URL =
-  'https://api.goldsky.com/api/public/project_cmcxkn8h7pwwc01x30a5e6t39/subgraphs/farming-prod/v1.0.0/gn';
+const SUBGRAPH_URL =
+  'https://api.goldsky.com/api/public/project_cmcxkn8h7pwwc01x30a5e6t39/subgraphs/kittenswap-hyperevm/prod/gn';
 
 const poolsQuery = `
-  query getPools($first: Int!, $skip: Int!, $minTvl: BigDecimal!) {
+  query getPools(
+    $first: Int!
+    $skip: Int!
+    $minTvl: BigDecimal!
+    $from: Int!
+    $to: Int!
+  ) {
     pools(
       first: $first
       skip: $skip
@@ -26,8 +30,13 @@ const poolsQuery = `
       totalValueLockedUSD
       token0 { id symbol }
       token1 { id symbol }
-      poolDayData(first: 8, orderBy: date, orderDirection: desc) {
-        date
+      poolHourData(
+        first: 200
+        orderBy: periodStartUnix
+        orderDirection: desc
+        where: { periodStartUnix_gte: $from, periodStartUnix_lt: $to }
+      ) {
+        periodStartUnix
         feesUSD
         volumeUSD
       }
@@ -102,10 +111,12 @@ async function apy() {
   const today = dayStart();
 
   const [pools, farmings] = await Promise.all([
-    paginate(ANALYTICS_URL, poolsQuery, 'pools', {
+    paginate(SUBGRAPH_URL, poolsQuery, 'pools', {
       minTvl: String(MIN_TVL_USD),
+      from: today - 7 * 86400,
+      to: today,
     }),
-    paginate(FARMING_URL, farmingsQuery, 'eternalFarmings'),
+    paginate(SUBGRAPH_URL, farmingsQuery, 'eternalFarmings'),
   ]);
 
   const rewardAddresses = [
@@ -120,7 +131,7 @@ async function apy() {
 
   const [tokenRows, prices] = await Promise.all([
     rewardAddresses.length
-      ? graphql(ANALYTICS_URL, tokensQuery, { ids: rewardAddresses }).then(
+      ? graphql(SUBGRAPH_URL, tokensQuery, { ids: rewardAddresses }).then(
           (data) => data.tokens || []
         )
       : [],
@@ -169,16 +180,15 @@ async function apy() {
           COMMUNITY_FEE_DENOMINATOR
         : 0;
 
-      // feesUSD is the gross swap fee. A missing day means no swaps, so
-      // it counts as zero. The current UTC day is still open.
+      // feesUSD is the gross swap fee. A missing hour or day means no
+      // swaps, so it counts as zero. The current UTC day is still open.
       const byDate = new Map();
-      for (const day of pool.poolDayData || []) {
-        const date = Number(day.date);
-        if (!Number.isFinite(date) || date >= today) continue;
-        byDate.set(date, {
-          fees: Number(day.feesUSD) || 0,
-          volume: Number(day.volumeUSD) || 0,
-        });
+      for (const hour of pool.poolHourData || []) {
+        const date = Math.floor(Number(hour.periodStartUnix) / 86400) * 86400;
+        const day = byDate.get(date) || { fees: 0, volume: 0 };
+        day.fees += Number(hour.feesUSD) || 0;
+        day.volume += Number(hour.volumeUSD) || 0;
+        byDate.set(date, day);
       }
       const windowDays = Array.from({ length: 7 }, (_, index) => {
         return (
