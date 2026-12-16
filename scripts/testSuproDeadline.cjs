@@ -1,6 +1,8 @@
 // node --test scripts/testSuproDeadline.cjs (Node 24). No network or credentials.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const path = require.resolve('../src/adaptors/supro-finance');
+const adapterRequire = require('node:module').createRequire(path);
 const turn = () => new Promise((resolve) => setImmediate(resolve));
 const key = 'bsc:0x55d398326f99059ff775485246999027b3197955';
 const end = Date.UTC(2026, 1, 1);
@@ -48,9 +50,9 @@ function fixture(t, stalled) {
   // Load the real adapter with isolated transports, including an SDK that
   // ignores cancellation and can settle after the caller has moved on.
   const mock = (id, exports) => {
-    const path = require.resolve(id);
-    require.cache[path] = { loaded: true, exports };
-    t.after(() => delete require.cache[path]);
+    const target = adapterRequire.resolve(id);
+    require.cache[target] = { loaded: true, exports };
+    t.after(() => delete require.cache[target]);
   };
   mock('@defillama/sdk', {
     blocks: { getLatestBlock: () => get('block') },
@@ -62,8 +64,7 @@ function fixture(t, stalled) {
       return get(url.includes('prices/current') ? 'price' : 'nav');
     },
   });
-  mock('../src/adaptors/utils', { proUrl: String, formatChain: String });
-  const path = require.resolve('../src/adaptors/supro-finance');
+  mock('../utils', { proUrl: String, formatChain: String });
   const { apy } = require(path);
   t.after(() => delete require.cache[path]);
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: end });

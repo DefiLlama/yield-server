@@ -1,9 +1,11 @@
+const navDeadline = (timeoutMs = 15_000) =>
+  performance.now() + Math.min(timeoutMs, 15_000);
+
 // Bound reads, never a database commit: a losing promise can still finish.
-const withNavDeadline = async (timeoutMs = 15_000, observe) => {
-  const budget = Math.min(timeoutMs, 15_000);
+const withNavDeadline = async (deadline, observe) => {
+  const budget = deadline - performance.now();
   if (!(budget > 0)) throw new Error('Insufficient time for NAV observation');
 
-  const deadline = performance.now() + budget;
   const controller = new AbortController();
   const expired = new Error('SUPRO observation timed out');
   const check = () => {
@@ -32,4 +34,4 @@ const withNavDeadline = async (timeoutMs = 15_000, observe) => {
   }
 };
 
-module.exports = { withNavDeadline };
+module.exports = { navDeadline, withNavDeadline };

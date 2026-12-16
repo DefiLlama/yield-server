@@ -8,7 +8,7 @@ const { derivePoolId } = require('../utils/poolId');
 const { findTvlDominanceOutliers } = require('../utils/tvlDominance');
 const { sendMessage } = require('../utils/discordWebhook');
 const { connect } = require('../utils/dbConnection');
-const { withNavDeadline } = require('../utils/navObservation');
+const { navDeadline, withNavDeadline } = require('../utils/navObservation');
 const {
   beginNavRun,
   finishNavRun,
@@ -105,24 +105,40 @@ const main = async (body, navRun, context, recordsLeft) => {
   // ---------- run adaptor
   console.log(body.adaptor);
   const project = require(`../adaptors/${body.adaptor}`);
-  let dataDB;
+  let prepared;
+  let deadline;
   if (navRun) {
     // Share the remaining invocation with later records and leave two
     // seconds of our slice for recording a timeout or completing a write.
     const remaining = context.getRemainingTimeInMillis?.() ?? Infinity;
-    const timeoutMs = Math.floor(remaining / recordsLeft) - 2_000;
-    dataDB = await withNavDeadline(timeoutMs, (read) =>
+    deadline = navDeadline(Math.floor(remaining / recordsLeft) - 2_000);
+    prepared = await withNavDeadline(deadline, (read) =>
       prepare(body, project, navRun, read)
     );
   } else {
-    dataDB = await prepare(body, project);
+    prepared = await prepare(body, project);
   }
-  if (!dataDB?.length) return;
+  if (!prepared) return;
+  const { dataDB, announcement } = prepared;
 
   // Only a completed observation may enter the guarded write transaction.
   const response = await insertConfigYieldTransaction(dataDB, navRun);
   console.log(response);
-  return response.status === 'success';
+  if (response.status !== 'success') return false;
+  // A superseded or rolled-back observation never announces a listing.
+  // Reuse only time left on the original clock; delivery cannot undo a commit.
+  if (navRun && announcement) {
+    try {
+      await withNavDeadline(deadline, (read) =>
+        read((signal) =>
+          sendMessage(announcement, process.env.NEW_YIELDS_WEBHOOK, true, signal)
+        )
+      );
+    } catch {
+      console.warn('SUPRO listing committed; announcement not confirmed');
+    }
+  }
+  return true;
 };
 
 const prepare = async (body, project, navRun, read = (request) => request()) => {
@@ -428,9 +444,10 @@ const prepare = async (body, project, navRun, read = (request) => request()) => 
     }
     // if existing pool, check conditions
     const timedelta = timestamp - x.timestamp;
-    // A multiple of a non-positive NAV return would reject even a flat loss.
+    // Exempt only non-positive signed observations. A positive rebound
+    // still faces the original five-hour spike rule, even from zero or a loss.
     const apySpike =
-      (!isSignedNav(p) || x.apy > 0) && p.apy > x.apy * apyDeltaMultiplier;
+      (!isSignedNav(p) || p.apy > 0) && p.apy > x.apy * apyDeltaMultiplier;
     // skip the update if tvl or apy at t is ntimes larger than tvl at t-1 && timedelta condition is met
     if (
       (p.tvlUsd > x.tvlUsd * tvlDeltaMultiplier || apySpike) &&
@@ -488,16 +505,17 @@ const prepare = async (body, project, navRun, read = (request) => request()) => 
 
   // ---------- discord bot for newly added projects
   const distinctProjects = await read(() => getDistinctProjects());
+  let announcement;
   if (
     !distinctProjects.includes(body.adaptor) &&
     dataDB.filter(({ tvlUsd }) => tvlUsd > exclude.boundaries.tvlUsdUI.lb)
       .length
   ) {
-    const message = `Project ${body.adaptor} yields have been added`;
-    await notify(message, process.env.NEW_YIELDS_WEBHOOK);
+    announcement = `Project ${body.adaptor} yields have been added`;
+    if (!navRun) await notify(announcement, process.env.NEW_YIELDS_WEBHOOK);
   }
 
-  return dataDB;
+  return { dataDB, announcement };
 };
 
 function extractTokenFromPoolId(poolId) {

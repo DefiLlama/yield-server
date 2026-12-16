@@ -1,7 +1,7 @@
 const sdk = require('@defillama/sdk');
 const axios = require('axios');
 const utils = require('../utils');
-const { withNavDeadline } = require('../../utils/navObservation');
+const { navDeadline, withNavDeadline } = require('../../utils/navObservation');
 
 const chain = 'bsc';
 const vault = '0x2795f40bf9a20575125a8f42daa6461b4c0e5615';
@@ -105,6 +105,6 @@ module.exports = {
   apy: (options) =>
     options?.read
       ? observe(options.read)
-      : withNavDeadline(options?.timeoutMs, observe),
+      : withNavDeadline(navDeadline(options?.timeoutMs), observe),
   url: 'https://app.suprofinance.xyz/',
 };
