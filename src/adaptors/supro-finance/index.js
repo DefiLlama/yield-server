@@ -16,14 +16,23 @@ const apy = async () => {
     axios.get(navUrl, { signal: AbortSignal.timeout(15_000) }),
   ]);
 
+  // The runner otherwise only reports an empty pool list. Log the reason
+  // and the exact block so the observation can be checked independently.
+  const withhold = (reason) => {
+    console.warn(
+      `supro-finance: no quote at BSC block ${head.block}: ${reason}`
+    );
+    return [];
+  };
+
   // The published NAV window selects settled observations, not calendar
   // snapshots. Missing settlements can change the actual elapsed time.
   const w = nav?.window;
-  if (w?.window_complete !== true) return [];
-  const start = Date.parse(w?.anchor?.settled_at) / 1000;
-  const end = Date.parse(w?.end_settled_at) / 1000;
+  if (w?.window_complete !== true) return withhold('incomplete NAV window');
+  const start = Date.parse(w.anchor?.settled_at) / 1000;
+  const end = Date.parse(w.end_settled_at) / 1000;
   const elapsed = end - start;
-  const initial = Number(w?.anchor?.pps);
+  const initial = Number(w.anchor?.pps);
   const latest = Number(nav.latest_pps);
   const price = prices[key]?.price;
   if (
@@ -31,11 +40,15 @@ const apy = async () => {
     w.apy_basis !== 'window' ||
     w.anchor?.source !== 'settled_nav' ||
     elapsed !== Number(w.span_seconds) ||
-    !(elapsed >= 28 * day && elapsed <= 35 * day) ||
-    !(end <= head.timestamp && head.timestamp - end <= 3 * day) ||
-    ![initial, latest, price].every((x) => Number.isFinite(x) && x > 0)
+    !(elapsed >= 28 * day && elapsed <= 35 * day)
   )
-    return [];
+    return withhold('invalid NAV window or settlement interval');
+  if (!(end <= head.timestamp && head.timestamp - end <= 3 * day))
+    return withhold('stale or future NAV settlement');
+  if (![initial, latest].every((x) => Number.isFinite(x) && x > 0))
+    return withhold('invalid settled PPS');
+  if (!Number.isFinite(price) || price <= 0)
+    return withhold('missing or invalid USDT price');
 
   const api = new sdk.ChainApi({ chain, block: head.block });
   const [assets, share, valid] = await Promise.all([
@@ -49,23 +62,21 @@ const apy = async () => {
   ]);
 
   // An invalid valuation says nothing about whether deposits are frozen.
-  if (valid !== true) return [];
+  if (valid !== true) return withhold('isTotalAssetsValid() is not true');
 
   // Both supUSDT and the underlying BSC USDT have 18 decimals.
   const pricePerShare = Number(share) / 1e18;
   const tvlUsd = (Number(assets) / 1e18) * price;
-  if (
-    !Number.isFinite(tvlUsd) ||
-    tvlUsd <= 0 ||
-    !(Math.abs(pricePerShare / latest - 1) < 1e-8)
-  )
-    return [];
+  if (!Number.isFinite(tvlUsd) || tvlUsd <= 0)
+    return withhold('invalid vault TVL');
+  if (!(Math.abs(pricePerShare / latest - 1) < 1e-8))
+    return withhold('on-chain PPS differs from settled PPS');
 
   // Net NAV includes any incentives already reflected in the share price.
   // No separate base/reward attribution is available. Preserve losses.
   const rate =
     (Math.pow(pricePerShare / initial, (365 * day) / elapsed) - 1) * 100;
-  if (!Number.isFinite(rate)) return [];
+  if (!Number.isFinite(rate)) return withhold('non-finite annualized return');
 
   return [
     {

@@ -5,14 +5,13 @@ const { tableName: configTableName } = require('./config');
 
 const tableName = 'yield';
 
-// An empty SUPRO observation still completes a run. Never republish an
-// older NAV as current when that run produced no row. Keep chart history.
+// Only the exact key reserved by beginNavRun and committed with the yield
+// row is current. Empty, failed and in-progress runs have no public quote.
 const latestNavFilter = `(
     c.project <> 'supro-finance' OR EXISTS (
       SELECT 1 FROM adapter_stats AS s
       WHERE s.adapter = 'supro-finance' AND s.last_status = 'success'
-        AND y.timestamp BETWEEN s.last_run_at - s.last_duration_ms * INTERVAL '1 millisecond'
-                            AND s.last_run_at
+        AND y.timestamp = s.last_run_at
     )
   )`;
 

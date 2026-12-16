@@ -8,7 +8,11 @@ const { derivePoolId } = require('../utils/poolId');
 const { findTvlDominanceOutliers } = require('../utils/tvlDominance');
 const { sendMessage } = require('../utils/discordWebhook');
 const { connect } = require('../utils/dbConnection');
-const { upsertAdapterStats } = require('../queries/adapterStats');
+const {
+  beginNavRun,
+  finishNavRun,
+  upsertAdapterStats,
+} = require('../queries/adapterStats');
 const { getYieldProject, buildInsertYieldQuery } = require('../queries/yield');
 const {
   getConfigProject,
@@ -17,6 +21,7 @@ const {
 } = require('../queries/config');
 
 const ZERO_TVL_CATEGORIES = ['Lending', 'Uncollateralized Lending'];
+const NAV_ADAPTER = 'supro-finance';
 
 module.exports.handler = async (event, context) => {
   context.callbackWaitsForEmptyEventLoop = false;
@@ -25,15 +30,22 @@ module.exports.handler = async (event, context) => {
   for (const record of event.Records) {
     const startedAt = new Date();
     let body;
+    let navRun;
     try {
       body = JSON.parse(record.body);
-      await main(body);
+      if (body.adaptor === NAV_ADAPTER) {
+        navRun = await beginNavRun(body.adaptor);
+      }
+      const inserted = await main(body, navRun);
+      // Successful NAV publication is committed with the observation.
+      if (navRun && inserted) continue;
       const finishedAt = new Date();
       await recordAdapterStats({
         adapter: body.adaptor,
+        navRun,
         finishedAt,
         durationMs: finishedAt - startedAt,
-        status: 'success',
+        status: navRun ? 'empty' : 'success',
       });
     } catch (err) {
       const finishedAt = new Date();
@@ -42,6 +54,7 @@ module.exports.handler = async (event, context) => {
       console.log(error, redactKey(err?.config?.url ?? ''));
       await recordAdapterStats({
         adapter: body?.adaptor,
+        navRun,
         finishedAt,
         durationMs: finishedAt - startedAt,
         status: 'error',
@@ -53,6 +66,7 @@ module.exports.handler = async (event, context) => {
 
 const recordAdapterStats = async ({
   adapter,
+  navRun,
   finishedAt,
   durationMs,
   status,
@@ -61,6 +75,11 @@ const recordAdapterStats = async ({
   if (!adapter) return;
 
   try {
+    if (adapter === NAV_ADAPTER) {
+      // A failed reservation must not overwrite another worker's run.
+      if (navRun) await finishNavRun(await connect(), navRun, status, error);
+      return;
+    }
     await upsertAdapterStats({
       adapter,
       last_run_at: finishedAt,
@@ -80,7 +99,7 @@ const formatErrorForStorage = (err) => {
 };
 
 // func for running adaptor, storing result to db
-const main = async (body) => {
+const main = async (body, navRun) => {
   // ---------- run adaptor
   console.log(body.adaptor);
   const project = require(`../adaptors/${body.adaptor}`);
@@ -192,7 +211,7 @@ const main = async (body) => {
 
   // SUPRO reports an indivisible, signed NAV return, not a base/reward split.
   const isSignedNav = (p) =>
-    body.adaptor === 'supro-finance' &&
+    body.adaptor === NAV_ADAPTER &&
     p.project === body.adaptor &&
     p.pricePerShare !== null &&
     p.apyBase === null &&
@@ -270,7 +289,7 @@ const main = async (body) => {
 
   // we round numerical fields to 5 decimals after the comma
   const precision = 5;
-  const timestamp = new Date(Date.now());
+  const timestamp = navRun?.observedAt ?? new Date(Date.now());
   data = data.map((p) => {
     // if pool not in mapping -> its a new pool -> mint the deterministic uuid
     // (uuidv5 of the pool key, same derivation as yield-server-v2), else keep existing one
@@ -451,8 +470,9 @@ const main = async (body) => {
   }
 
   // ---------- DB INSERT
-  const response = await insertConfigYieldTransaction(dataDB);
+  const response = await insertConfigYieldTransaction(dataDB, navRun);
   console.log(response);
+  return response.status === 'success';
 };
 
 function extractTokenFromPoolId(poolId) {
@@ -463,7 +483,7 @@ function extractTokenFromPoolId(poolId) {
 }
 
 // --------- transaction query
-const insertConfigYieldTransaction = async (payload) => {
+const insertConfigYieldTransaction = async (payload, navRun) => {
   const conn = await connect();
 
   // build queries
@@ -472,6 +492,9 @@ const insertConfigYieldTransaction = async (payload) => {
 
   return conn
     .tx(async (t) => {
+      // Lock the reserved row only for the write transaction. If superseded,
+      // skip both inserts. A failed insert also rolls back the status change.
+      if (navRun && !(await finishNavRun(t, navRun, 'success'))) return null;
       // sequence of queries:
       // 1. config: insert/update
       const q1 = await t.result(configQ);
@@ -481,6 +504,7 @@ const insertConfigYieldTransaction = async (payload) => {
       return [q1, q2];
     })
     .then((response) => {
+      if (response === null) return { status: 'superseded' };
       // success, COMMIT was executed
       return {
         status: 'success',
