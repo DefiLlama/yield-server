@@ -1,21 +1,23 @@
 const sdk = require('@defillama/sdk');
 const axios = require('axios');
 const utils = require('../utils');
+const { withNavDeadline } = require('../../utils/navObservation');
 
 const chain = 'bsc';
 const vault = '0x2795f40bf9a20575125a8f42daa6461b4c0e5615';
 const usdt = '0x55d398326f99059ff775485246999027b3197955';
 const navUrl = 'https://api.suprofinance.xyz/api/public/nav-series?days=30';
 const day = 86400;
-const maxNavWaitMs = 15_000;
 
-const apy = async (options) => {
-  const timeoutMs = Math.min(options?.timeoutMs ?? maxNavWaitMs, maxNavWaitMs);
+const observe = async (read) => {
   const key = `${chain}:${usdt}`;
-  const [head, prices, { data: nav }] = await Promise.all([
-    sdk.blocks.getLatestBlock(chain),
-    utils.getPriceApiCoins([key]),
-    axios.get(navUrl, { signal: AbortSignal.timeout(timeoutMs) }),
+  const [head, { data: prices }, { data: nav }] = await Promise.all([
+    read(() => sdk.blocks.getLatestBlock(chain)),
+    // A single cancellable lookup; the shared batch helper retries without a signal.
+    read((signal) =>
+      axios.get(utils.proUrl(`/coins/prices/current/${key}`), { signal })
+    ),
+    read((signal) => axios.get(navUrl, { signal })),
   ]);
 
   // The runner otherwise only reports an empty pool list. Log the reason
@@ -36,7 +38,7 @@ const apy = async (options) => {
   const elapsed = end - start;
   const initial = Number(w.anchor?.pps);
   const latest = Number(nav.latest_pps);
-  const price = prices[key]?.price;
+  const price = prices?.coins?.[key]?.price;
   if (
     w.days !== 30 ||
     w.apy_basis !== 'window' ||
@@ -53,14 +55,14 @@ const apy = async (options) => {
     return withhold('missing or invalid USDT price');
 
   const api = new sdk.ChainApi({ chain, block: head.block });
+  const call = (abi, params) =>
+    read(() => api.call({ target: vault, abi, params }));
   const [assets, share, valid] = await Promise.all([
-    api.call({ target: vault, abi: 'uint256:totalAssets' }),
-    api.call({
-      target: vault,
-      abi: 'function convertToAssets(uint256) view returns (uint256)',
-      params: ['1000000000000000000'],
-    }),
-    api.call({ target: vault, abi: 'bool:isTotalAssetsValid' }),
+    call('uint256:totalAssets'),
+    call('function convertToAssets(uint256) view returns (uint256)', [
+      '1000000000000000000',
+    ]),
+    call('bool:isTotalAssetsValid'),
   ]);
 
   // An invalid valuation says nothing about whether deposits are frozen.
@@ -99,6 +101,10 @@ const apy = async (options) => {
 module.exports = {
   protocolId: '9663',
   timetravel: false,
-  apy,
+  // The worker shares its deadline with preparation. Standalone runs own one.
+  apy: (options) =>
+    options?.read
+      ? observe(options.read)
+      : withNavDeadline(options?.timeoutMs, observe),
   url: 'https://app.suprofinance.xyz/',
 };

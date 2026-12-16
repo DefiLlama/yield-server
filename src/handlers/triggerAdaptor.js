@@ -8,6 +8,7 @@ const { derivePoolId } = require('../utils/poolId');
 const { findTvlDominanceOutliers } = require('../utils/tvlDominance');
 const { sendMessage } = require('../utils/discordWebhook');
 const { connect } = require('../utils/dbConnection');
+const { withNavDeadline } = require('../utils/navObservation');
 const {
   beginNavRun,
   finishNavRun,
@@ -104,22 +105,37 @@ const main = async (body, navRun, context, recordsLeft) => {
   // ---------- run adaptor
   console.log(body.adaptor);
   const project = require(`../adaptors/${body.adaptor}`);
-  let data;
+  let dataDB;
   if (navRun) {
     // Share the remaining invocation with later records and leave two
     // seconds of our slice for recording a timeout or completing a write.
     const remaining = context.getRemainingTimeInMillis?.() ?? Infinity;
     const timeoutMs = Math.floor(remaining / recordsLeft) - 2_000;
-    if (timeoutMs <= 0) throw new Error('Insufficient time for NAV request');
-    data = await project.apy({ timeoutMs });
-    if (!data.length) return;
+    dataDB = await withNavDeadline(timeoutMs, (read) =>
+      prepare(body, project, navRun, read)
+    );
   } else {
-    data = await project.apy();
+    dataDB = await prepare(body, project);
   }
+  if (!dataDB?.length) return;
+
+  // Only a completed observation may enter the guarded write transaction.
+  const response = await insertConfigYieldTransaction(dataDB, navRun);
+  console.log(response);
+  return response.status === 'success';
+};
+
+const prepare = async (body, project, navRun, read = (request) => request()) => {
+  const notify = (message, url) =>
+    read((signal) => sendMessage(message, url, true, signal));
+  let data = navRun ? await project.apy({ read }) : await project.apy();
+  if (navRun && !data.length) return;
   console.log(data[0]);
 
   const protocolConfig = (
-    await axios.get(utils.proUrl('/api/config/yields?a=1'))
+    await read((signal) =>
+      axios.get(utils.proUrl('/api/config/yields?a=1'), { signal })
+    )
   ).data.protocols;
   const isLendingProject = ZERO_TVL_CATEGORIES.includes(
     protocolConfig[body.adaptor]?.category
@@ -189,7 +205,7 @@ const main = async (body, navRun, context, recordsLeft) => {
       .join('\n');
     data = data.filter((p) => !dominance.outlierKeys.has(p.pool));
     console.log(message);
-    await sendMessage(message, process.env.TVL_SPIKE_WEBHOOK);
+    await notify(message, process.env.TVL_SPIKE_WEBHOOK);
   }
 
   // nullify NaN, undefined or Infinity apy values
@@ -292,7 +308,7 @@ const main = async (body, navRun, context, recordsLeft) => {
   console.log(data.length);
 
   // for PK, FK, read data from config table
-  const config = await getConfigProject(body.adaptor);
+  const config = await read(() => getConfigProject(body.adaptor));
   const mapping = {};
   for (const c of config) {
     // the pool fields are used to map to the config_id values from the config table
@@ -396,7 +412,7 @@ const main = async (body, navRun, context, recordsLeft) => {
   // -> block update
 
   // load last entries for each pool for this sepcific adapter
-  const dataInitial = await getYieldProject(body.adaptor);
+  const dataInitial = await read(() => getYieldProject(body.adaptor));
 
   const dataDB = [];
   const nHours = 5;
@@ -466,25 +482,22 @@ const main = async (body, navRun, context, recordsLeft) => {
             `
         )
         .join('\n');
-      await sendMessage(message, process.env.TVL_SPIKE_WEBHOOK);
+      await notify(message, process.env.TVL_SPIKE_WEBHOOK);
     }
   }
 
   // ---------- discord bot for newly added projects
-  const distinctProjects = await getDistinctProjects();
+  const distinctProjects = await read(() => getDistinctProjects());
   if (
     !distinctProjects.includes(body.adaptor) &&
     dataDB.filter(({ tvlUsd }) => tvlUsd > exclude.boundaries.tvlUsdUI.lb)
       .length
   ) {
     const message = `Project ${body.adaptor} yields have been added`;
-    await sendMessage(message, process.env.NEW_YIELDS_WEBHOOK);
+    await notify(message, process.env.NEW_YIELDS_WEBHOOK);
   }
 
-  // ---------- DB INSERT
-  const response = await insertConfigYieldTransaction(dataDB, navRun);
-  console.log(response);
-  return response.status === 'success';
+  return dataDB;
 };
 
 function extractTokenFromPoolId(poolId) {
