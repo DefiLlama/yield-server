@@ -1,5 +1,6 @@
 const { gql, request } = require('graphql-request');
 const sdk = require('@defillama/sdk');
+const utils = require('../utils');
 const config = require('./config.js');
 
 const volumesQuery = gql`
@@ -60,10 +61,29 @@ const apy = async () => {
         aprQuery
       );
 
-      aprs.map((pool) => {
+      // the subgraph's liabilityUSD is stale for some assets (BSC LP-HAY reads
+      // $3.1M against a $494 on-chain liability), so read liability (WAD) on-chain
+      const liabilities = await sdk.api2.abi.multiCall({
+        chain,
+        abi: 'uint256:liability',
+        calls: aprs.map((pool) => pool.id),
+        permitFailure: true,
+      });
+      const { pricesByAddress } = await utils.getPrices(
+        [...new Set(aprs.map((pool) => pool.underlyingToken.id))],
+        chain
+      );
+
+      aprs.map((pool, i) => {
         const aprData = aprs.find((apr) => apr.id === pool.id) || {};
         const feeNow = assetsNow.find((apr) => apr.id === pool.id) || {};
         const fee24hAgo = assets24hAgo.find((apr) => apr.id === pool.id) || {};
+
+        const price = pricesByAddress[pool.underlyingToken.id.toLowerCase()];
+        const tvlUsd =
+          liabilities[i] != null && price
+            ? (Number(liabilities[i]) / 1e18) * price
+            : Number(pool.liabilityUSD) || 0;
 
         let apyBase =
           (((Number(feeNow.totalSharedFeeUSD) -
@@ -71,7 +91,7 @@ const apy = async () => {
             2) *
             365 *
             100) /
-            Number(pool.liabilityUSD) || 0;
+            tvlUsd || 0;
 
         let apyReward =
           (Number(aprData.womBaseApr) + Number(aprData.totalBonusTokenApr)) * 100;
@@ -80,7 +100,7 @@ const apy = async () => {
           pool: aprData.id,
           project: 'wombat-exchange',
           chain: chain,
-          tvlUsd: Number(pool.liabilityUSD) || 0,
+          tvlUsd,
           symbol: pool.symbol,
           apyReward,
           apyBase,
