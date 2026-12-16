@@ -5,46 +5,45 @@ const abi = require('./abi.json');
 const { getPriceApiData } = require('../utils');
 
 const token = '0x8c1bed5b9a0928467c9b1341da1d7bd5e10b6549';
+const DAY = 86400;
+const YEAR = 365 * DAY;
+// sharesFromUnderlyingBalance(10000) returns an integer share count, and one
+// share is about 1 bp of rate. Underlying owed for 1e18 shares is that same
+// rate at full precision. Annualise over the two blocks' own timestamps.
+const ONE_SHARE = '1000000000000000000';
 
 const apy = async () => {
   const now = Math.floor(Date.now() / 1000);
-  const timestamp1dayAgo = now - 86400;
-  const timestamp7dayAgo = now - 86400 * 7;
-  const block1dayAgo = (await getPriceApiData(`/block/ethereum/${timestamp1dayAgo}`)).height;
+  const timestamp7dayAgo = now - 7 * DAY;
+  const [blockNow, block7dayAgo] = await Promise.all([
+    getPriceApiData(`/block/ethereum/${now}`),
+    getPriceApiData(`/block/ethereum/${timestamp7dayAgo}`),
+  ]);
 
-  const block7dayAgo = (await getPriceApiData(`/block/ethereum/${timestamp7dayAgo}`)).height;
+  const underlyingFromShares = abi.find(
+    (m) => m.name === 'underlyingBalanceFromShares'
+  );
 
-  const _underlyingAssetAmount = 10000;
-
-  const sharesFromUnderlyingBalances = await Promise.all([
+  const [rateNowRes, rate7dRes] = await Promise.all([
     sdk.api.abi.call({
       target: token,
-      abi: abi.find((m) => m.name === 'sharesFromUnderlyingBalance'),
-      params: [_underlyingAssetAmount],
+      abi: underlyingFromShares,
+      params: [ONE_SHARE],
+      block: blockNow.height,
     }),
     sdk.api.abi.call({
       target: token,
-      abi: abi.find((m) => m.name === 'sharesFromUnderlyingBalance'),
-      params: [_underlyingAssetAmount],
-      block: block1dayAgo,
-    }),
-    sdk.api.abi.call({
-      target: token,
-      abi: abi.find((m) => m.name === 'sharesFromUnderlyingBalance'),
-      params: [_underlyingAssetAmount],
-      block: block7dayAgo,
+      abi: underlyingFromShares,
+      params: [ONE_SHARE],
+      block: block7dayAgo.height,
     }),
   ]);
 
-  const exchangeRateNow =
-    _underlyingAssetAmount / sharesFromUnderlyingBalances[0].output;
-  const exchangeRate1d =
-    _underlyingAssetAmount / sharesFromUnderlyingBalances[1].output;
-  const exchangeRate7d =
-    _underlyingAssetAmount / sharesFromUnderlyingBalances[2].output;
-
-  const apyBase1d = ((exchangeRateNow - exchangeRate1d) / exchangeRate1d) * 365 * 100;
-  const apyBase7d = ((exchangeRateNow - exchangeRate7d) / exchangeRate7d / 7) * 365 * 100;
+  const rateNow = Number(rateNowRes.output);
+  const rate7d = Number(rate7dRes.output);
+  const elapsed = blockNow.timestamp - block7dayAgo.timestamp;
+  const apyBase7d = ((rateNow - rate7d) / rate7d) * (YEAR / elapsed) * 100;
+  const exchangeRateNow = rateNow / 1e18;
 
   const priceKey = 'ethereum:0x0000000000000000000000000000000000000000';
   const ethPrice = (await getPriceApiData(`/prices/current/${priceKey}`)).coins[priceKey]?.price;
