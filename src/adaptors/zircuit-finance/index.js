@@ -17,6 +17,7 @@ const CHAIN = 'base';
 const convertToAssetsAbi =
   'function convertToAssets(uint256 shares) external view returns (uint256)';
 
+// 1e18 shares regardless of share decimals, for rate precision
 const SHARE_UNIT = (10n ** 18n).toString();
 const DAY = 24 * 3600;
 
@@ -35,10 +36,15 @@ async function apy() {
     params: [SHARE_UNIT],
   }));
 
-  const [symbols, decimals, totalAssets, rateNow, ratePrev] = await Promise.all(
-    [
+  const [symbols, decimals, assetDec, totalAssets, rateNow, ratePrev] =
+    await Promise.all([
       sdk.api.abi.multiCall({ abi: 'erc20:symbol', calls, chain: CHAIN }),
       sdk.api.abi.multiCall({ abi: 'erc20:decimals', calls, chain: CHAIN }),
+      sdk.api.abi.multiCall({
+        abi: 'erc20:decimals',
+        calls: VAULTS.map((v) => ({ target: v.underlying })),
+        chain: CHAIN,
+      }),
       sdk.api.abi.multiCall({
         abi: 'uint:totalAssets',
         calls,
@@ -57,14 +63,14 @@ async function apy() {
         chain: CHAIN,
         block: blockPrev,
       }),
-    ]
-  );
+    ]);
 
   const underlyings = VAULTS.map((v) => v.underlying);
   const { pricesByAddress } = await utils.getPrices(underlyings, CHAIN);
 
   const pools = VAULTS.map((vault, i) => {
-    const dec = Number(decimals.output[i].output);
+    const shareDec = Number(decimals.output[i].output);
+    const dec = Number(assetDec.output[i].output);
     const symbol = symbols.output[i].output;
     const total = Number(totalAssets.output[i].output);
     const rNow = Number(rateNow.output[i].output);
@@ -72,6 +78,7 @@ async function apy() {
     const price = pricesByAddress[vault.underlying.toLowerCase()] || 0;
 
     const tvlUsd = (total / 10 ** dec) * price;
+    const pricePerShare = rNow / 10 ** (18 - shareDec) / 10 ** dec;
 
     let apyBase = 0;
     if (rPrev > 0 && rNow > 0) {
@@ -85,8 +92,8 @@ async function apy() {
       symbol: symbol,
       tvlUsd,
       apyBase,
-      // rNow is in asset decimals; shares are 18-dec.
-      ...(rNow / 10 ** dec > 0 && { pricePerShare: rNow / 10 ** dec }),
+      // rNow is the asset amount (asset decimals) for SHARE_UNIT shares.
+      ...(pricePerShare > 0 && { pricePerShare }),
       underlyingTokens: [vault.underlying],
       url: 'https://finance.zircuit.com',
     };
