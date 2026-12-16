@@ -93,6 +93,16 @@ const apy = async () => {
     })
   ).output.map((o) => o.output);
 
+  const stablecoinBalance = (
+    await sdk.api.abi.multiCall({
+      calls: amms.map((amm) => ({
+        target: crvUsd,
+        params: amm,
+      })),
+      abi: 'erc20:balanceOf',
+    })
+  ).output.map((o) => o.output);
+
   const totalDebt = (
     await sdk.api.abi.multiCall({
       calls: controllers.map((i) => ({
@@ -123,7 +133,11 @@ const apy = async () => {
     const decimals = token.decimals;
     const symbol = token.symbol;
 
-    const totalSupplyUsd = (collateralBalance[i] * price) / 10 ** decimals;
+    // a LLAMMA holds collateral in two legs: soft-liquidated collateral sits in
+    // the same amm as crvUSD, so both legs count towards the market's collateral
+    const totalSupplyUsd =
+      (collateralBalance[i] * price) / 10 ** decimals +
+      (stablecoinBalance[i] / 1e18) * crvUsdPrice;
     const totalBorrowUsd = totalDebt[i] / 1e18;
     // cdp
     const tvlUsd = totalSupplyUsd;
