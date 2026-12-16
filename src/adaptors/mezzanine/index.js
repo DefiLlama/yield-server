@@ -6,16 +6,12 @@ const VAULTS = [
   '0xbb03549117e38103589774ae1d6338d1b237ffa2',
   '0x0c823d8074b3c5b1bf39a49007c6459ff2b5f24e',
 ];
-const YEAR = 365 * 86400;
+const WINDOW_DAYS = 7;
 const MZ_DECIMALS = 1e18;
 
-const vaultPools = async (api, vault) => {
-  const [depositAsset, epochStart, [tranches, , enabled]] = await Promise.all([
+const vaultPools = async (api, api7d, vault) => {
+  const [depositAsset, [tranches, , enabled]] = await Promise.all([
     api.call({ target: vault, abi: 'address:usdc' }),
-    api.call({
-      target: vault,
-      abi: 'function epochStart() view returns (uint48)',
-    }),
     api.call({
       target: vault,
       abi: 'function getTranches(uint256 start, uint256 count) view returns (address[], uint16[], bool[])',
@@ -30,9 +26,7 @@ const vaultPools = async (api, vault) => {
     names,
     totalAssets,
     pricePerShare,
-    streamAmount,
-    streamStart,
-    streamEnd,
+    pricePerShare7d,
     exitEpochs,
     prices,
   ] = await Promise.all([
@@ -40,9 +34,11 @@ const vaultPools = async (api, vault) => {
     read('string:name'),
     read('uint256:totalAssets'),
     read('uint256:pricePerShare'),
-    read('uint256:yieldStreamingAmount'),
-    read('function yieldStreamStart() view returns (uint48)'),
-    read('function yieldStreamEnd() view returns (uint48)'),
+    api7d.multiCall({
+      abi: 'uint256:pricePerShare',
+      calls: live,
+      permitFailure: true,
+    }),
     read('uint256:unstakeDelayEpochs'),
     utils.getPriceApiCoins([`${CHAIN}:${depositAsset.toLowerCase()}`]),
   ]);
@@ -56,13 +52,11 @@ const vaultPools = async (api, vault) => {
 
   return live.map((tranche, i) => {
     const assets = Number(totalAssets[i]);
-    const duration = Number(streamEnd[i]) - Number(streamStart[i]);
-    // A distribution that pays a tranche nothing advances the epoch without restarting its stream
-    const streaming =
-      Number(streamStart[i]) >= Number(epochStart) && duration > 0;
-    const apr = streaming
-      ? (Number(streamAmount[i]) / assets) * (YEAR / duration) * 100
-      : 0;
+    // Some yield arrives as direct mzUSD transfers that bypass the epoch stream
+    const apyBase = pricePerShare7d[i]
+      ? ((pricePerShare[i] / pricePerShare7d[i]) ** (365 / WINDOW_DAYS) - 1) *
+        100
+      : undefined;
 
     return {
       pool: `${tranche}-${CHAIN}`.toLowerCase(),
@@ -70,7 +64,7 @@ const vaultPools = async (api, vault) => {
       project: 'mezzanine',
       symbol: symbols[i],
       tvlUsd: (assets / MZ_DECIMALS) * price,
-      apyBase: utils.aprToApy(apr),
+      apyBase,
       underlyingTokens: [depositAsset],
       token: tranche,
       pricePerShare: Number(pricePerShare[i]) / MZ_DECIMALS,
@@ -82,9 +76,14 @@ const vaultPools = async (api, vault) => {
 
 const apy = async () => {
   const api = new sdk.ChainApi({ chain: CHAIN });
+  const [block7d] = await utils.getBlocksByTime(
+    [Math.floor(Date.now() / 1000) - WINDOW_DAYS * 86400],
+    CHAIN
+  );
+  const api7d = new sdk.ChainApi({ chain: CHAIN, block: block7d });
   const pools = await Promise.all(
     VAULTS.map((vault) =>
-      vaultPools(api, vault).catch((e) => {
+      vaultPools(api, api7d, vault).catch((e) => {
         console.error(`mezzanine: vault ${vault} failed: ${e.message}`);
         return [];
       })
