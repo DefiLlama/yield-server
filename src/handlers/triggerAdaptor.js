@@ -27,7 +27,7 @@ module.exports.handler = async (event, context) => {
   context.callbackWaitsForEmptyEventLoop = false;
   console.log(event);
 
-  for (const record of event.Records) {
+  for (const [index, record] of event.Records.entries()) {
     const startedAt = new Date();
     let body;
     let navRun;
@@ -36,7 +36,8 @@ module.exports.handler = async (event, context) => {
       if (body.adaptor === NAV_ADAPTER) {
         navRun = await beginNavRun(body.adaptor);
       }
-      const inserted = await main(body, navRun);
+      const recordsLeft = event.Records.length - index;
+      const inserted = await main(body, navRun, context, recordsLeft);
       // Successful NAV publication is committed with the observation.
       if (navRun && inserted) continue;
       const finishedAt = new Date();
@@ -99,11 +100,22 @@ const formatErrorForStorage = (err) => {
 };
 
 // func for running adaptor, storing result to db
-const main = async (body, navRun) => {
+const main = async (body, navRun, context, recordsLeft) => {
   // ---------- run adaptor
   console.log(body.adaptor);
   const project = require(`../adaptors/${body.adaptor}`);
-  let data = await project.apy();
+  let data;
+  if (navRun) {
+    // Share the remaining invocation with later records and leave two
+    // seconds of our slice for recording a timeout or completing a write.
+    const remaining = context.getRemainingTimeInMillis?.() ?? Infinity;
+    const timeoutMs = Math.floor(remaining / recordsLeft) - 2_000;
+    if (timeoutMs <= 0) throw new Error('Insufficient time for NAV request');
+    data = await project.apy({ timeoutMs });
+    if (!data.length) return;
+  } else {
+    data = await project.apy();
+  }
   console.log(data[0]);
 
   const protocolConfig = (

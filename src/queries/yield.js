@@ -5,8 +5,11 @@ const { tableName: configTableName } = require('./config');
 
 const tableName = 'yield';
 
-// Only the exact key reserved by beginNavRun and committed with the yield
-// row is current. Empty, failed and in-progress runs have no public quote.
+// This gate applies at query time. Only the exact run committed with its
+// yield row qualifies. /pools and /poolsEnriched serve separate cached
+// snapshots, not live validity checks. An in-flight build can still publish
+// an earlier read. Withdrawal takes effect on each feed after a subsequent
+// successful rebuild from fresh rows and a reader cache refresh.
 const latestNavFilter = `(
     c.project <> 'supro-finance' OR EXISTS (
       SELECT 1 FROM adapter_stats AS s

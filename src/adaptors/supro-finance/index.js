@@ -7,13 +7,15 @@ const vault = '0x2795f40bf9a20575125a8f42daa6461b4c0e5615';
 const usdt = '0x55d398326f99059ff775485246999027b3197955';
 const navUrl = 'https://api.suprofinance.xyz/api/public/nav-series?days=30';
 const day = 86400;
+const maxNavWaitMs = 15_000;
 
-const apy = async () => {
+const apy = async (options) => {
+  const timeoutMs = Math.min(options?.timeoutMs ?? maxNavWaitMs, maxNavWaitMs);
   const key = `${chain}:${usdt}`;
   const [head, prices, { data: nav }] = await Promise.all([
     sdk.blocks.getLatestBlock(chain),
     utils.getPriceApiCoins([key]),
-    axios.get(navUrl, { signal: AbortSignal.timeout(15_000) }),
+    axios.get(navUrl, { signal: AbortSignal.timeout(timeoutMs) }),
   ]);
 
   // The runner otherwise only reports an empty pool list. Log the reason
@@ -86,7 +88,7 @@ const apy = async () => {
       symbol: 'USDT',
       token: vault,
       underlyingTokens: [usdt],
-      poolMeta: 'supUSDT (30d net NAV)',
+      poolMeta: 'supUSDT (30d net NAV, last snapshot)',
       tvlUsd,
       pricePerShare,
       apy: rate,
