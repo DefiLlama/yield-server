@@ -569,6 +569,7 @@ const excludedProtocols = [
   { id: '874', slug: 'ichi' }, // tracked vaults drained (celo/citrea jul-26), hyperevm subgraph deleted 2026-11-30 so no apy; 20 of 26 ichi subgraphs 404
   { id: '3196', slug: 'flowx-v2' }, // pools api (explore-stats/top-pools) removed 2026-12, vaults legacy withdraw-only
   { id: '4582', slug: 'flowx-v3' }, // pools api (explore-stats/top-pools) removed 2026-12
+  { id: '7252', slug: 'ea-finance' },
 ];
 
 const excludeAdaptors = excludedProtocols.map((protocol) => protocol.slug);
