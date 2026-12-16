@@ -5,6 +5,17 @@ const { tableName: configTableName } = require('./config');
 
 const tableName = 'yield';
 
+// An empty SUPRO observation still completes a run. Never republish an
+// older NAV as current when that run produced no row. Keep chart history.
+const latestNavFilter = `(
+    c.project <> 'supro-finance' OR EXISTS (
+      SELECT 1 FROM adapter_stats AS s
+      WHERE s.adapter = 'supro-finance' AND s.last_status = 'success'
+        AND y.timestamp BETWEEN s.last_run_at - s.last_duration_ms * INTERVAL '1 millisecond'
+                            AND s.last_run_at
+    )
+  )`;
+
 // get last DB entry per unique pool (with exclusion; this is what we use in enrichment handler)
 const getYieldFiltered = async (lendingProjects = []) => {
   const conn = await connect();
@@ -60,6 +71,7 @@ const getYieldFiltered = async (lendingProjects = []) => {
             ELSE y."tvlUsd"
           END
      ) >= $<tvlLB>
+    AND ${latestNavFilter}
   `;
 
   const response = await conn.query(query, {
@@ -112,7 +124,8 @@ const getLatestYieldForPool = async (configID) => {
           ORDER  BY timestamp DESC
           LIMIT  1
   ) AS y
-  WHERE  c.config_id = $<configID>;
+  WHERE  c.config_id = $<configID>
+    AND  ${latestNavFilter};
   `;
 
   const response = await conn.query(query, {

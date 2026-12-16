@@ -1,4 +1,5 @@
 const sdk = require('@defillama/sdk');
+const axios = require('axios');
 const utils = require('../utils');
 
 const chain = 'bsc';
@@ -9,15 +10,16 @@ const day = 86400;
 
 const apy = async () => {
   const key = `${chain}:${usdt}`;
-  const [head, prices, nav] = await Promise.all([
+  const [head, prices, { data: nav }] = await Promise.all([
     sdk.blocks.getLatestBlock(chain),
     utils.getPriceApiCoins([key]),
-    utils.getData(navUrl),
+    axios.get(navUrl, { signal: AbortSignal.timeout(15_000) }),
   ]);
 
   // The published NAV window selects settled observations, not calendar
   // snapshots. Missing settlements can change the actual elapsed time.
-  const w = nav.window;
+  const w = nav?.window;
+  if (w?.window_complete !== true) return [];
   const start = Date.parse(w?.anchor?.settled_at) / 1000;
   const end = Date.parse(w?.end_settled_at) / 1000;
   const elapsed = end - start;
@@ -25,7 +27,6 @@ const apy = async () => {
   const latest = Number(nav.latest_pps);
   const price = prices[key]?.price;
   if (
-    !w?.window_complete ||
     w.days !== 30 ||
     w.apy_basis !== 'window' ||
     w.anchor?.source !== 'settled_nav' ||
@@ -46,6 +47,9 @@ const apy = async () => {
     }),
     api.call({ target: vault, abi: 'bool:isTotalAssetsValid' }),
   ]);
+
+  // An invalid valuation says nothing about whether deposits are frozen.
+  if (valid !== true) return [];
 
   // Both supUSDT and the underlying BSC USDT have 18 decimals.
   const pricePerShare = Number(share) / 1e18;
@@ -75,7 +79,6 @@ const apy = async () => {
       tvlUsd,
       pricePerShare,
       apy: rate,
-      frozen: !valid,
     },
   ];
 };

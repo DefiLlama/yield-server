@@ -190,11 +190,19 @@ const main = async (body) => {
     (p) => !(p.apy === null && p.apyBase === null && p.apyReward === null)
   );
 
-  // in case of negative apy values (cause of bug, or else we set those to 0)
+  // SUPRO reports an indivisible, signed NAV return, not a base/reward split.
+  const isSignedNav = (p) =>
+    body.adaptor === 'supro-finance' &&
+    p.project === body.adaptor &&
+    p.pricePerShare !== null &&
+    p.apyBase === null &&
+    p.apyReward === null;
+
+  // Retain the default negative APY clamp for all other pools.
   // note: for options apyBase can be negative
   data = data.map((p) => ({
     ...p,
-    apy: p.apy < 0 ? 0 : p.apy,
+    apy: p.apy < 0 && !isSignedNav(p) ? 0 : p.apy,
     apyBase:
       protocolConfig[body.adaptor]?.category === 'Options' ||
       ['mellow-protocol', 'sommelier', 'abracadabra', 'resolv', 'gami-labs'].includes(
@@ -231,7 +239,7 @@ const main = async (body) => {
   data = data.filter(
     (p) =>
       p.apy !== null &&
-      p.apy >= exclude.boundaries.apy.lb &&
+      p.apy >= (isSignedNav(p) ? -100 : exclude.boundaries.apy.lb) &&
       p.apy <= exclude.boundaries.apy.ub
   );
 
@@ -373,10 +381,12 @@ const main = async (body) => {
     }
     // if existing pool, check conditions
     const timedelta = timestamp - x.timestamp;
+    // A multiple of a non-positive NAV return would reject even a flat loss.
+    const apySpike =
+      (!isSignedNav(p) || x.apy > 0) && p.apy > x.apy * apyDeltaMultiplier;
     // skip the update if tvl or apy at t is ntimes larger than tvl at t-1 && timedelta condition is met
     if (
-      (p.tvlUsd > x.tvlUsd * tvlDeltaMultiplier ||
-        p.apy > x.apy * apyDeltaMultiplier) &&
+      (p.tvlUsd > x.tvlUsd * tvlDeltaMultiplier || apySpike) &&
       timedelta < timedeltaLimit
     ) {
       console.log(`removing pool ${p.pool}`);
