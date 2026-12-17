@@ -52,12 +52,6 @@ function depositApy(now, before, elapsed) {
 async function collateralYields(config, markets, prices, marketUrl) {
   const trackers = trackersOf(markets);
   if (!trackers.length) return [];
-  const skip = (tracker, reason) => ({
-    market: tracker.market.id,
-    tracker: tracker.id,
-    symbol: tracker.token.symbol,
-    skipped: reason,
-  });
   let current = [];
   let previous = new Map();
   let elapsed;
@@ -87,15 +81,17 @@ async function collateralYields(config, markets, prices, marketUrl) {
 
   return trackers.map((tracker, index) => {
     const { market, token } = tracker;
+    const pool = `${tracker.id}-${config.slug}`;
+    const skip = (reason) => ({ pool, skipped: reason });
     const now = current[index];
     if (!now?.assets || !now.supply)
-      return skip(tracker, 'current tracker state unavailable');
-    if (now.assets.lte(1)) return skip(tracker, 'tracker has no deposits');
+      return skip('current tracker state unavailable');
+    if (now.assets.lte(1)) return skip('tracker has no deposits');
     const before = previous.get(tracker.id);
     if (!before?.assets || !before.supply)
-      return skip(tracker, '24h tracker state unavailable');
+      return skip('24h tracker state unavailable');
     if (before.assets.lte(1))
-      return skip(tracker, 'tracker lacked deposits for the full 24h');
+      return skip('tracker lacked deposits for the full 24h');
     const apyBase = depositApy(now, before, elapsed);
     const price = prices[`${config.slug}:${token.id}`]?.price;
     const tvlUsd = units(now.assets.toFixed(0), Number(token.decimals)) * price;
@@ -105,11 +101,11 @@ async function collateralYields(config, markets, prices, marketUrl) {
       !Number.isFinite(tvlUsd) ||
       !(tvlUsd > 0)
     )
-      return skip(tracker, 'missing 24h deposit APY or tracker price');
+      return skip('missing 24h deposit APY or tracker price');
 
     const pair = `${market.underlyingPool.token0.symbol}-${market.underlyingPool.token1.symbol}`;
     return {
-      pool: `${tracker.id}-${config.slug}`,
+      pool,
       project: 'panoptic-v2',
       chain: config.name,
       symbol: token.symbol,

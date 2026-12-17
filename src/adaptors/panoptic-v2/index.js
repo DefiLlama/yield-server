@@ -129,13 +129,13 @@ async function chainYields(config, snapshotBucket) {
       collateral1.token.id,
     ])
   );
-  const [calls, deposits] = await Promise.all([
+  const [calls, deposits] = await Promise.allSettled([
     coveredCallYields(config, markets, snapshotBucket, prices),
     prices.then((quotes) =>
       collateralYields(config, markets, quotes, marketUrl)
     ),
   ]);
-  return [...calls, ...deposits];
+  return { 'covered-call': calls, 'collateral-tracker': deposits };
 }
 
 function marketUrl(config, market) {
@@ -171,11 +171,10 @@ async function coveredCallYields(
   ]);
   return quotes.map(({ market, apyBase }) => {
     const pool = market.underlyingPool;
-    const symbol = `${pool.token0.symbol}-${pool.token1.symbol}`;
+    const poolKey = `${market.id}-${config.slug}`;
     if (apyBase === undefined)
       return {
-        market: market.id,
-        symbol,
+        pool: poolKey,
         skipped:
           Number(pool.feeTier) >= 0x800000
             ? 'dynamic-fee pool has no /markets forecast'
@@ -184,15 +183,14 @@ async function coveredCallYields(
     const tvlUsd = poolTvlUsd(config.slug, pool, balances.get(pool.id), prices);
     if (tvlUsd === undefined)
       return {
-        market: market.id,
-        symbol,
+        pool: poolKey,
         skipped: 'missing underlying Uniswap TVL',
       };
     return {
-      pool: `${market.id}-${config.slug}`,
+      pool: poolKey,
       project: 'panoptic-v2',
       chain: config.name,
-      symbol,
+      symbol: `${pool.token0.symbol}-${pool.token1.symbol}`,
       poolMeta: 'Covered Call · 24h expected APR · Underlying pool TVL',
       token: null,
       underlyingTokens: [pool.token0.id, pool.token1.id],
@@ -203,20 +201,64 @@ async function coveredCallYields(
   });
 }
 
-async function run() {
-  const snapshotBucket = Math.floor(Date.now() / 86_400_000);
-  return Promise.all(
-    chains.map(async (config) => ({
-      chain: config.name,
-      rows: await chainYields(config, snapshotBucket),
-    }))
-  );
+function publishableRows({ chain, scope, result }) {
+  if (result.status === 'rejected') {
+    console.warn(
+      JSON.stringify({
+        project: 'panoptic-v2',
+        event: 'refresh_failed',
+        chain,
+        scope,
+        error: result.reason?.name ?? 'Error',
+      })
+    );
+    return [];
+  }
+
+  const rows = [];
+  const omittedPools = [];
+  for (const row of result.value) {
+    if (row.skipped) omittedPools.push({ pool: row.pool, reason: row.skipped });
+    else rows.push(row);
+  }
+  if (omittedPools.length) {
+    console.warn(
+      JSON.stringify({
+        project: 'panoptic-v2',
+        event: 'pools_omitted',
+        chain,
+        scope,
+        pools: omittedPools,
+      })
+    );
+  }
+  return rows;
 }
 
 async function apy() {
-  return (await run()).flatMap(({ rows }) =>
-    rows.filter((row) => !row.skipped)
+  const snapshotBucket = Math.floor(Date.now() / 86_400_000);
+  const results = await Promise.allSettled(
+    chains.map((config) => chainYields(config, snapshotBucket))
   );
+  const refreshes = results.flatMap((result, index) => {
+    const chain = chains[index].name;
+    const scopes =
+      result.status === 'fulfilled'
+        ? Object.entries(result.value)
+        : [['market-discovery', result]];
+    return scopes.map(([scope, outcome]) => ({
+      chain,
+      scope,
+      result: outcome,
+    }));
+  });
+  const rows = refreshes.flatMap(publishableRows);
+  if (
+    !rows.length &&
+    refreshes.some(({ result }) => result.status === 'rejected')
+  )
+    throw new Error('Panoptic V2 refresh failed without any usable yield rows');
+  return rows;
 }
 
 module.exports = {
