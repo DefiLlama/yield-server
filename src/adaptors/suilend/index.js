@@ -2,16 +2,48 @@ const BigNumber = require('bignumber.js');
 const utils = require('../utils');
 
 // The markets the Suilend app lists (@suilend/sdk LENDING_MARKETS_CUSTOM_ORDER); anyone can add a market to the registry.
+// slug: the market's part of the reserve page url, suilend.fi/lend/<slug>/<symbol>
 const MARKETS = {
-  '0x84030d26d85eaa7035084a057f2f11f701b7e2e4eda87551becbc7c97505ece1': null,
-  '0x2d7a85c0ad7c4d3c9c89a3785e32aa8d83ef3034148f49ce2d7c441bbba227be':
-    'Bitwise market',
-  '0x74d92cb095b618f344486f77bcce87fbffc0fe0b46584bb1828bb291a222dda8':
-    'Ember market',
-  '0x13ec4438ef30dce971edde6e542b82c17a87fc2afeeee4be383b49f66d97a73b':
-    'Securitize market',
-  '0x8a8d8e138a28de1c637d0b0955e621b017da7010de388db5a18493eca99c5e82':
-    'Matrixdock market',
+  '0x84030d26d85eaa7035084a057f2f11f701b7e2e4eda87551becbc7c97505ece1': {
+    slug: 'main-pool',
+    poolMeta: null,
+  },
+  '0x2d7a85c0ad7c4d3c9c89a3785e32aa8d83ef3034148f49ce2d7c441bbba227be': {
+    slug: 'bitwise',
+    poolMeta: 'Bitwise market',
+  },
+  '0x74d92cb095b618f344486f77bcce87fbffc0fe0b46584bb1828bb291a222dda8': {
+    slug: 'ember-market',
+    poolMeta: 'Ember market',
+  },
+  '0x13ec4438ef30dce971edde6e542b82c17a87fc2afeeee4be383b49f66d97a73b': {
+    slug: 'securitize',
+    poolMeta: 'Securitize market',
+  },
+  '0x8a8d8e138a28de1c637d0b0955e621b017da7010de388db5a18493eca99c5e82': {
+    slug: 'matrixdock-gold',
+    poolMeta: 'Matrixdock market',
+  },
+};
+
+// The app names these coins differently from their own symbol, and its reserve page url uses the app's name.
+const APP_SYMBOLS = {
+  '5d4b302506645c37ff133b98c4b50a5ae14841659738d6d733d59d0d217a93bf::coin::COIN':
+    'wUSDC',
+  'c060006111016b8a020ad5b33834984a437aaa7d3c74c18e09a95d48aceab08c::coin::COIN':
+    'wUSDT',
+  '375f70cf2ae4c00bf37117d0c85a2c71545e6ee05c4a5c7d282cd66a4504b068::usdt::USDT':
+    'suiUSDT',
+  'd0e89b2af5e4910726fbcd8b8dd37bb79b29e5f83f7491bca830e94f7f226d29::eth::ETH':
+    'suiETH',
+  'aafb102dd0902f5055cadecd687fb5b71ca82ef0e0285d90afde828ec58ca96b::btc::BTC':
+    'suiWBTC',
+  '9d297676e7a4b771ab023291377b2adfaa4938fb9080b8d12430e4b108b836a9::xaum::XAUM':
+    'XAUm',
+  'e68fad47384e18cd79040cb8d72b7f64d267eebb73a0b8d54711aa860570f404::upsui::UPSUI':
+    'upSUI',
+  '44f838219cf67b058f3b37907b655f226153c18e33dfcd0da559a844fea9b1c1::usdsui::USDSUI':
+    'USDsui',
 };
 
 const WAD = new BigNumber(10).pow(18);
@@ -146,21 +178,23 @@ const apy = async () => {
         toUsd(new BigNumber(config.deposit_limit)),
         Number(config.deposit_limit_usd)
       );
+      const symbol = price.symbol ?? r.coin_type.split('::').pop();
+      const market = MARKETS[r.marketId];
 
       return {
         pool: `${r.id}-sui`,
         chain: utils.formatChain('sui'),
         project: 'suilend',
-        symbol: utils.formatSymbol(
-          price.symbol ?? r.coin_type.split('::').pop()
-        ),
+        symbol,
         tvlUsd: toUsd(available.minus(spreadFees)),
         apyBase: toApyPct(sApr),
         apyReward: depositRewards.apr || null,
         ...(rewardTokens.length && { rewardTokens }),
         underlyingTokens: [`0x${r.coin_type}`],
-        ...(MARKETS[r.marketId] && { poolMeta: MARKETS[r.marketId] }),
-        url: 'https://suilend.fi/',
+        ...(market.poolMeta && { poolMeta: market.poolMeta }),
+        url: `https://suilend.fi/lend/${market.slug}/${
+          APP_SYMBOLS[r.coin_type] ?? symbol
+        }`,
         token: null,
         apyBaseBorrow: toApyPct(bApr),
         apyRewardBorrow: borrowRewards.apr || null,
