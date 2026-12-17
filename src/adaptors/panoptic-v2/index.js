@@ -181,7 +181,7 @@ async function coveredCallYields(config, markets, bucket, priceRequest) {
       project: 'panoptic-v2',
       chain: config.name,
       symbol,
-      poolMeta: 'Covered Call · 24h expected APR · Uniswap pool TVL',
+      poolMeta: 'Covered Call · 24h expected APR · Underlying pool TVL',
       token: null,
       underlyingTokens: [pool.token0.id, pool.token1.id],
       tvlUsd,
