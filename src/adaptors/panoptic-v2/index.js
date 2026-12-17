@@ -21,8 +21,12 @@ const MARKETS_QUERY = `query Markets($engines: [String!]!, $cursor: ID!) {
   }
 }`;
 
-const CANDLES_QUERY = `query Candles($ids: [String!]!, $bucket: BigInt!, $limit: Int!) {
-  candles(where: {poolId_in: $ids, timeframe: "1d", bucketIndex_gte: $bucket}, orderBy: "poolId", limit: $limit) {
+const CANDLES_QUERY = `query Candles($ids: [String!]!, $firstBucket: BigInt!, $lastBucket: BigInt!, $limit: Int!) {
+  candles(
+    where: {poolId_in: $ids, timeframe: "1d", bucketIndex_gte: $firstBucket, bucketIndex_lte: $lastBucket}
+    orderBy: "poolId"
+    limit: $limit
+  ) {
     items { poolId bucketStart close liquidity volumeToken1 }
   }
 }`;
@@ -74,7 +78,9 @@ async function discover(config) {
   }
 }
 
-async function candleSeries(config, ids, bucket) {
+async function candleSeries(config, ids, snapshotBucket) {
+  const firstBucket = String(snapshotBucket - (candleBuckets - 1));
+  const lastBucket = String(snapshotBucket);
   const series = new Map();
   const pageSize = Math.floor(1000 / candleBuckets);
   for (let start = 0; start < ids.length; start += pageSize) {
@@ -84,7 +90,8 @@ async function candleSeries(config, ids, bucket) {
       CANDLES_QUERY,
       {
         ids: page,
-        bucket: String(bucket),
+        firstBucket,
+        lastBucket,
         limit: page.length * candleBuckets,
       }
     );
@@ -111,7 +118,7 @@ async function coinPrices(slug, tokens) {
   return prices;
 }
 
-async function chainYields(config, bucket) {
+async function chainYields(config, snapshotBucket) {
   const markets = await discover(config);
   const prices = coinPrices(
     config.slug,
@@ -123,7 +130,7 @@ async function chainYields(config, bucket) {
     ])
   );
   const [calls, deposits] = await Promise.all([
-    coveredCallYields(config, markets, bucket, prices),
+    coveredCallYields(config, markets, snapshotBucket, prices),
     prices.then((quotes) =>
       collateralYields(config, markets, quotes, marketUrl)
     ),
@@ -135,11 +142,16 @@ function marketUrl(config, market) {
   return `${appUrl}/markets/${config.route ?? config.slug}/${market.id}`;
 }
 
-async function coveredCallYields(config, markets, bucket, priceRequest) {
+async function coveredCallYields(
+  config,
+  markets,
+  snapshotBucket,
+  priceRequest
+) {
   const ids = [
     ...new Set(markets.map(({ underlyingPool }) => underlyingPool.id)),
   ];
-  const candles = await candleSeries(config, ids, bucket);
+  const candles = await candleSeries(config, ids, snapshotBucket);
   const quotes = markets.map((market) => {
     const pool = market.underlyingPool;
     const iv = latestIv(
@@ -192,11 +204,11 @@ async function coveredCallYields(config, markets, bucket, priceRequest) {
 }
 
 async function run() {
-  const bucket = Math.floor(Date.now() / 86_400_000) - (candleBuckets - 1);
+  const snapshotBucket = Math.floor(Date.now() / 86_400_000);
   return Promise.all(
     chains.map(async (config) => ({
       chain: config.name,
-      rows: await chainYields(config, bucket),
+      rows: await chainYields(config, snapshotBucket),
     }))
   );
 }
