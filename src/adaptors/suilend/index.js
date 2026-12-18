@@ -170,10 +170,13 @@ const apy = async () => {
         available.minus(MIN_AVAILABLE_AMOUNT),
         new BigNumber(config.borrow_limit).minus(borrowed)
       );
-      const borrowRoomUsd = Math.min(
-        Math.max(toUsd(borrowRoom), 0),
-        Math.max(Number(config.borrow_limit_usd) - toUsd(borrowed), 0)
-      );
+      // borrow_liquidity checks these limits on the amount plus the borrow fee
+      const borrowRoomUsd =
+        Math.min(
+          Math.max(toUsd(borrowRoom), 0),
+          Math.max(Number(config.borrow_limit_usd) - toUsd(borrowed), 0)
+        ) /
+        (1 + Number(config.borrow_fee_bps) / 1e4);
       const supplyCapUsd = Math.min(
         toUsd(new BigNumber(config.deposit_limit)),
         Number(config.deposit_limit_usd)
