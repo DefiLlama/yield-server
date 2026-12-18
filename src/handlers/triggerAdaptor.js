@@ -8,12 +8,7 @@ const { derivePoolId } = require('../utils/poolId');
 const { findTvlDominanceOutliers } = require('../utils/tvlDominance');
 const { sendMessage } = require('../utils/discordWebhook');
 const { connect } = require('../utils/dbConnection');
-const { navDeadline, withNavDeadline } = require('../utils/navObservation');
-const {
-  beginNavRun,
-  finishNavRun,
-  upsertAdapterStats,
-} = require('../queries/adapterStats');
+const { upsertAdapterStats } = require('../queries/adapterStats');
 const { getYieldProject, buildInsertYieldQuery } = require('../queries/yield');
 const {
   getConfigProject,
@@ -22,32 +17,23 @@ const {
 } = require('../queries/config');
 
 const ZERO_TVL_CATEGORIES = ['Lending', 'Uncollateralized Lending'];
-const NAV_ADAPTER = 'supro-finance';
 
 module.exports.handler = async (event, context) => {
   context.callbackWaitsForEmptyEventLoop = false;
   console.log(event);
 
-  for (const [index, record] of event.Records.entries()) {
+  for (const record of event.Records) {
     const startedAt = new Date();
     let body;
-    let navRun;
     try {
       body = JSON.parse(record.body);
-      if (body.adaptor === NAV_ADAPTER) {
-        navRun = await beginNavRun(body.adaptor);
-      }
-      const recordsLeft = event.Records.length - index;
-      const inserted = await main(body, navRun, context, recordsLeft);
-      // Successful NAV publication is committed with the observation.
-      if (navRun && inserted) continue;
+      await main(body);
       const finishedAt = new Date();
       await recordAdapterStats({
         adapter: body.adaptor,
-        navRun,
         finishedAt,
         durationMs: finishedAt - startedAt,
-        status: navRun ? 'empty' : 'success',
+        status: 'success',
       });
     } catch (err) {
       const finishedAt = new Date();
@@ -56,7 +42,6 @@ module.exports.handler = async (event, context) => {
       console.log(error, redactKey(err?.config?.url ?? ''));
       await recordAdapterStats({
         adapter: body?.adaptor,
-        navRun,
         finishedAt,
         durationMs: finishedAt - startedAt,
         status: 'error',
@@ -68,7 +53,6 @@ module.exports.handler = async (event, context) => {
 
 const recordAdapterStats = async ({
   adapter,
-  navRun,
   finishedAt,
   durationMs,
   status,
@@ -77,11 +61,6 @@ const recordAdapterStats = async ({
   if (!adapter) return;
 
   try {
-    if (adapter === NAV_ADAPTER) {
-      // A failed reservation must not overwrite another worker's run.
-      if (navRun) await finishNavRun(await connect(), navRun, status, error);
-      return;
-    }
     await upsertAdapterStats({
       adapter,
       last_run_at: finishedAt,
@@ -101,57 +80,15 @@ const formatErrorForStorage = (err) => {
 };
 
 // func for running adaptor, storing result to db
-const main = async (body, navRun, context, recordsLeft) => {
+const main = async (body) => {
   // ---------- run adaptor
   console.log(body.adaptor);
   const project = require(`../adaptors/${body.adaptor}`);
-  let prepared;
-  let deadline;
-  if (navRun) {
-    // Share the remaining invocation with later records and leave two
-    // seconds of our slice for recording a timeout or completing a write.
-    const remaining = context.getRemainingTimeInMillis?.() ?? Infinity;
-    deadline = navDeadline(Math.floor(remaining / recordsLeft) - 2_000);
-    prepared = await withNavDeadline(deadline, (read) =>
-      prepare(body, project, navRun, read)
-    );
-  } else {
-    prepared = await prepare(body, project);
-  }
-  if (!prepared) return;
-  const { dataDB, announcement } = prepared;
-
-  // Only a completed observation may enter the guarded write transaction.
-  const response = await insertConfigYieldTransaction(dataDB, navRun);
-  console.log(response);
-  if (response.status !== 'success') return false;
-  // A superseded or rolled-back observation never announces a listing.
-  // Reuse only time left on the original clock; delivery cannot undo a commit.
-  if (navRun && announcement) {
-    try {
-      await withNavDeadline(deadline, (read) =>
-        read((signal) =>
-          sendMessage(announcement, process.env.NEW_YIELDS_WEBHOOK, true, signal)
-        )
-      );
-    } catch {
-      console.warn('SUPRO listing committed; announcement not confirmed');
-    }
-  }
-  return true;
-};
-
-const prepare = async (body, project, navRun, read = (request) => request()) => {
-  const notify = (message, url) =>
-    read((signal) => sendMessage(message, url, true, signal));
-  let data = navRun ? await project.apy({ read }) : await project.apy();
-  if (navRun && !data.length) return;
+  let data = await project.apy();
   console.log(data[0]);
 
   const protocolConfig = (
-    await read((signal) =>
-      axios.get(utils.proUrl('/api/config/yields?a=1'), { signal })
-    )
+    await axios.get(utils.proUrl('/api/config/yields?a=1'))
   ).data.protocols;
   const isLendingProject = ZERO_TVL_CATEGORIES.includes(
     protocolConfig[body.adaptor]?.category
@@ -221,7 +158,7 @@ const prepare = async (body, project, navRun, read = (request) => request()) => 
       .join('\n');
     data = data.filter((p) => !dominance.outlierKeys.has(p.pool));
     console.log(message);
-    await notify(message, process.env.TVL_SPIKE_WEBHOOK);
+    await sendMessage(message, process.env.TVL_SPIKE_WEBHOOK);
   }
 
   // nullify NaN, undefined or Infinity apy values
@@ -253,19 +190,11 @@ const prepare = async (body, project, navRun, read = (request) => request()) => 
     (p) => !(p.apy === null && p.apyBase === null && p.apyReward === null)
   );
 
-  // SUPRO reports an indivisible, signed NAV return, not a base/reward split.
-  const isSignedNav = (p) =>
-    body.adaptor === NAV_ADAPTER &&
-    p.project === body.adaptor &&
-    p.pricePerShare !== null &&
-    p.apyBase === null &&
-    p.apyReward === null;
-
-  // Retain the default negative APY clamp for all other pools.
+  // in case of negative apy values (cause of bug, or else we set those to 0)
   // note: for options apyBase can be negative
   data = data.map((p) => ({
     ...p,
-    apy: p.apy < 0 && !isSignedNav(p) ? 0 : p.apy,
+    apy: p.apy < 0 ? 0 : p.apy,
     apyBase:
       protocolConfig[body.adaptor]?.category === 'Options' ||
       ['mellow-protocol', 'sommelier', 'abracadabra', 'resolv', 'gami-labs'].includes(
@@ -302,7 +231,7 @@ const prepare = async (body, project, navRun, read = (request) => request()) => 
   data = data.filter(
     (p) =>
       p.apy !== null &&
-      p.apy >= (isSignedNav(p) ? -100 : exclude.boundaries.apy.lb) &&
+      p.apy >= exclude.boundaries.apy.lb &&
       p.apy <= exclude.boundaries.apy.ub
   );
 
@@ -324,7 +253,7 @@ const prepare = async (body, project, navRun, read = (request) => request()) => 
   console.log(data.length);
 
   // for PK, FK, read data from config table
-  const config = await read(() => getConfigProject(body.adaptor));
+  const config = await getConfigProject(body.adaptor);
   const mapping = {};
   for (const c of config) {
     // the pool fields are used to map to the config_id values from the config table
@@ -333,7 +262,7 @@ const prepare = async (body, project, navRun, read = (request) => request()) => 
 
   // we round numerical fields to 5 decimals after the comma
   const precision = 5;
-  const timestamp = navRun?.observedAt ?? new Date(Date.now());
+  const timestamp = new Date(Date.now());
   data = data.map((p) => {
     // if pool not in mapping -> its a new pool -> mint the deterministic uuid
     // (uuidv5 of the pool key, same derivation as yield-server-v2), else keep existing one
@@ -428,7 +357,7 @@ const prepare = async (body, project, navRun, read = (request) => request()) => 
   // -> block update
 
   // load last entries for each pool for this sepcific adapter
-  const dataInitial = await read(() => getYieldProject(body.adaptor));
+  const dataInitial = await getYieldProject(body.adaptor);
 
   const dataDB = [];
   const nHours = 5;
@@ -444,13 +373,10 @@ const prepare = async (body, project, navRun, read = (request) => request()) => 
     }
     // if existing pool, check conditions
     const timedelta = timestamp - x.timestamp;
-    // Exempt only non-positive signed observations. A positive rebound
-    // still faces the original five-hour spike rule, even from zero or a loss.
-    const apySpike =
-      (!isSignedNav(p) || p.apy > 0) && p.apy > x.apy * apyDeltaMultiplier;
     // skip the update if tvl or apy at t is ntimes larger than tvl at t-1 && timedelta condition is met
     if (
-      (p.tvlUsd > x.tvlUsd * tvlDeltaMultiplier || apySpike) &&
+      (p.tvlUsd > x.tvlUsd * tvlDeltaMultiplier ||
+        p.apy > x.apy * apyDeltaMultiplier) &&
       timedelta < timedeltaLimit
     ) {
       console.log(`removing pool ${p.pool}`);
@@ -499,23 +425,24 @@ const prepare = async (body, project, navRun, read = (request) => request()) => 
             `
         )
         .join('\n');
-      await notify(message, process.env.TVL_SPIKE_WEBHOOK);
+      await sendMessage(message, process.env.TVL_SPIKE_WEBHOOK);
     }
   }
 
   // ---------- discord bot for newly added projects
-  const distinctProjects = await read(() => getDistinctProjects());
-  let announcement;
+  const distinctProjects = await getDistinctProjects();
   if (
     !distinctProjects.includes(body.adaptor) &&
     dataDB.filter(({ tvlUsd }) => tvlUsd > exclude.boundaries.tvlUsdUI.lb)
       .length
   ) {
-    announcement = `Project ${body.adaptor} yields have been added`;
-    if (!navRun) await notify(announcement, process.env.NEW_YIELDS_WEBHOOK);
+    const message = `Project ${body.adaptor} yields have been added`;
+    await sendMessage(message, process.env.NEW_YIELDS_WEBHOOK);
   }
 
-  return { dataDB, announcement };
+  // ---------- DB INSERT
+  const response = await insertConfigYieldTransaction(dataDB);
+  console.log(response);
 };
 
 function extractTokenFromPoolId(poolId) {
@@ -526,7 +453,7 @@ function extractTokenFromPoolId(poolId) {
 }
 
 // --------- transaction query
-const insertConfigYieldTransaction = async (payload, navRun) => {
+const insertConfigYieldTransaction = async (payload) => {
   const conn = await connect();
 
   // build queries
@@ -535,9 +462,6 @@ const insertConfigYieldTransaction = async (payload, navRun) => {
 
   return conn
     .tx(async (t) => {
-      // Lock the reserved row only for the write transaction. If superseded,
-      // skip both inserts. A failed insert also rolls back the status change.
-      if (navRun && !(await finishNavRun(t, navRun, 'success'))) return null;
       // sequence of queries:
       // 1. config: insert/update
       const q1 = await t.result(configQ);
@@ -547,7 +471,6 @@ const insertConfigYieldTransaction = async (payload, navRun) => {
       return [q1, q2];
     })
     .then((response) => {
-      if (response === null) return { status: 'superseded' };
       // success, COMMIT was executed
       return {
         status: 'success',

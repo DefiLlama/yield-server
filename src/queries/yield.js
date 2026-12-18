@@ -5,19 +5,6 @@ const { tableName: configTableName } = require('./config');
 
 const tableName = 'yield';
 
-// This gate applies at query time. Only the exact run committed with its
-// yield row qualifies. /pools and /poolsEnriched serve separate cached
-// snapshots, not live validity checks. An in-flight build can still publish
-// an earlier read. Withdrawal takes effect on each feed after a subsequent
-// successful rebuild from fresh rows and a reader cache refresh.
-const latestNavFilter = `(
-    c.project <> 'supro-finance' OR EXISTS (
-      SELECT 1 FROM adapter_stats AS s
-      WHERE s.adapter = 'supro-finance' AND s.last_status = 'success'
-        AND y.timestamp = s.last_run_at
-    )
-  )`;
-
 // get last DB entry per unique pool (with exclusion; this is what we use in enrichment handler)
 const getYieldFiltered = async (lendingProjects = []) => {
   const conn = await connect();
@@ -73,7 +60,6 @@ const getYieldFiltered = async (lendingProjects = []) => {
             ELSE y."tvlUsd"
           END
      ) >= $<tvlLB>
-    AND ${latestNavFilter}
   `;
 
   const response = await conn.query(query, {
@@ -126,8 +112,7 @@ const getLatestYieldForPool = async (configID) => {
           ORDER  BY timestamp DESC
           LIMIT  1
   ) AS y
-  WHERE  c.config_id = $<configID>
-    AND  ${latestNavFilter};
+  WHERE  c.config_id = $<configID>;
   `;
 
   const response = await conn.query(query, {

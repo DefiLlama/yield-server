@@ -1,27 +1,24 @@
 const sdk = require('@defillama/sdk');
 const axios = require('axios');
 const utils = require('../utils');
-const { navDeadline, withNavDeadline } = require('../../utils/navObservation');
 
 const chain = 'bsc';
 const vault = '0x2795f40bf9a20575125a8f42daa6461b4c0e5615';
 const usdt = '0x55d398326f99059ff775485246999027b3197955';
 const navUrl = 'https://api.suprofinance.xyz/api/public/nav-series?days=30';
 const day = 86400;
+const parsePps = (value) => (typeof value === 'string' ? Number(value) : value);
 
-const observe = async (read) => {
+const observe = async (signal, checkDeadline) => {
   const key = `${chain}:${usdt}`;
   const [head, { data: prices }, { data: nav }] = await Promise.all([
-    read(() => sdk.blocks.getLatestBlock(chain)),
-    // A single cancellable lookup; the shared batch helper retries without a signal.
-    read((signal) =>
-      axios.get(utils.proUrl(`/coins/prices/current/${key}`), { signal })
-    ),
-    read((signal) => axios.get(navUrl, { signal })),
+    sdk.blocks.getLatestBlock(chain),
+    axios.get(utils.proUrl(`/coins/prices/current/${key}`), { signal }),
+    axios.get(navUrl, { signal }),
   ]);
+  checkDeadline();
+  if (!Number.isSafeInteger(head?.block) || head.block <= 0) return [];
 
-  // The runner otherwise only reports an empty pool list. Log the reason
-  // and the exact block so the observation can be checked independently.
   const withhold = (reason) => {
     console.warn(
       `supro-finance: no quote at BSC block ${head.block}: ${reason}`
@@ -36,8 +33,8 @@ const observe = async (read) => {
   const start = Date.parse(w.anchor?.settled_at) / 1000;
   const end = Date.parse(w.end_settled_at) / 1000;
   const elapsed = end - start;
-  const initial = Number(w.anchor?.pps);
-  const latest = Number(nav.latest_pps);
+  const initial = parsePps(w.anchor?.pps);
+  const latest = parsePps(nav.latest_pps);
   const price = prices?.coins?.[key]?.price;
   if (
     w.days !== 30 ||
@@ -55,8 +52,7 @@ const observe = async (read) => {
     return withhold('missing or invalid USDT price');
 
   const api = new sdk.ChainApi({ chain, block: head.block });
-  const call = (abi, params) =>
-    read(() => api.call({ target: vault, abi, params }));
+  const call = (abi, params) => api.call({ target: vault, abi, params });
   const [assets, share, valid] = await Promise.all([
     call('uint256:totalAssets'),
     call('function convertToAssets(uint256) view returns (uint256)', [
@@ -64,6 +60,7 @@ const observe = async (read) => {
     ]),
     call('bool:isTotalAssetsValid'),
   ]);
+  checkDeadline();
 
   // An invalid valuation says nothing about whether deposits are frozen.
   if (valid !== true) return withhold('isTotalAssetsValid() is not true');
@@ -77,7 +74,7 @@ const observe = async (read) => {
     return withhold('on-chain PPS differs from settled PPS');
 
   // Net NAV includes any incentives already reflected in the share price.
-  // No separate base/reward attribution is available. Preserve losses.
+  // Report one historical total; there is no separate reward stream to add.
   const rate =
     (Math.pow(pricePerShare / initial, (365 * day) / elapsed) - 1) * 100;
   if (!Number.isFinite(rate)) return withhold('non-finite annualized return');
@@ -98,13 +95,35 @@ const observe = async (read) => {
   ];
 };
 
+// Bound the entire observation, including SDK calls that cannot be cancelled.
+const apy = async (options) => {
+  const ms = Math.min(options?.timeoutMs ?? 15_000, 15_000);
+  if (!(ms > 0)) throw new Error('Insufficient time for NAV observation');
+  const controller = new AbortController();
+  const deadline = performance.now() + ms;
+  const expired = new Error('SUPRO observation timed out');
+  const checkDeadline = () => {
+    if (controller.signal.aborted || performance.now() >= deadline)
+      throw expired;
+  };
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(expired), ms);
+  });
+  try {
+    return await Promise.race([
+      observe(controller.signal, checkDeadline),
+      timeout,
+    ]);
+  } finally {
+    clearTimeout(timer);
+    controller.abort();
+  }
+};
+
 module.exports = {
   protocolId: '9663',
   timetravel: false,
-  // The worker shares its deadline with preparation. Standalone runs own one.
-  apy: (options) =>
-    options?.read
-      ? observe(options.read)
-      : withNavDeadline(navDeadline(options?.timeoutMs), observe),
+  apy,
   url: 'https://app.suprofinance.xyz/',
 };
