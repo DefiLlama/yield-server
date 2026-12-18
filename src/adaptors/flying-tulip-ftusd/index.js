@@ -252,24 +252,31 @@ const apy = async () => {
     // APY at the market's active average leverage so borrowed USDC is never
     // double-counted.
     try {
-      const morphoResp = await axios.post(MORPHO_GRAPH_URL, {
-        query: `
-          query ($marketId: String!) {
-            markets(where: { chainId_in: [1], uniqueKey_in: [$marketId] }) {
-              items {
-                lltv
-                state {
-                  collateralAssetsUsd
-                  borrowAssetsUsd
-                  borrowApy
-                  netBorrowApy
+      const morphoResp = await axios.post(
+        MORPHO_GRAPH_URL,
+        {
+          query: `
+            query ($marketId: String!) {
+              markets(where: { chainId_in: [1], uniqueKey_in: [$marketId] }) {
+                items {
+                  lltv
+                  state {
+                    collateralAssetsUsd
+                    borrowAssetsUsd
+                    borrowApy
+                    netBorrowApy
+                  }
                 }
               }
             }
-          }
-        `,
-        variables: { marketId: MORPHO_SSFT_USDC_MARKET_ID },
-      });
+          `,
+          variables: { marketId: MORPHO_SSFT_USDC_MARKET_ID },
+        },
+        {
+          timeout: 15000,
+          signal: AbortSignal.timeout(15000),
+        }
+      );
 
       const market = morphoResp.data?.data?.markets?.items?.[0];
       const collateralUsd = Number(market?.state?.collateralAssetsUsd);
