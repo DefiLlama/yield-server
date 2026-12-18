@@ -27,6 +27,12 @@ const SFT_USD = {
 // Canonical Ethereum auto-compounding ssftUSD ERC-4626 vault (18 decimals).
 const SSFT_USD_ETH = '0x232128844e5aF56fD4B3f8BF97e08aB477282Ab5';
 
+// Ethereum USDC (6 decimals) and Morpho Blue ssftUSD/USDC leveraged loop market.
+const USDC_ETH = '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48';
+const MORPHO_GRAPH_URL = 'https://api.morpho.org/graphql';
+const MORPHO_SSFT_USDC_MARKET_ID =
+  '0xfdf78c1ecec460f0d54bbf1b2475227e36eb25ee7692562f5d433df2bf80259d';
+
 // ftUSD is a CREATE2-deterministic deployment (6 decimals) with the same
 // address on every supported chain.
 const FTUSD = '0xF7D85EC4E7710f71992752eac2111312e73E9C9C';
@@ -240,6 +246,73 @@ const apy = async () => {
       isIntrinsicSource: true,
       url: 'https://flyingtulip.com/ftusd/loop/?chainId=1',
     });
+
+    // Ethereum Morpho Blue ssftUSD/USDC leveraged loop pool.
+    // Reports net equity TVL (collateral - borrow) and realized aggregate loop
+    // APY at the market's active average leverage so borrowed USDC is never
+    // double-counted.
+    try {
+      const morphoResp = await axios.post(
+        MORPHO_GRAPH_URL,
+        {
+          query: `
+            query ($marketId: String!) {
+              markets(where: { chainId_in: [1], uniqueKey_in: [$marketId] }) {
+                items {
+                  lltv
+                  state {
+                    collateralAssetsUsd
+                    borrowAssetsUsd
+                    borrowApy
+                    netBorrowApy
+                  }
+                }
+              }
+            }
+          `,
+          variables: { marketId: MORPHO_SSFT_USDC_MARKET_ID },
+        },
+        {
+          timeout: 15000,
+          signal: AbortSignal.timeout(15000),
+        }
+      );
+
+      const market = morphoResp.data?.data?.markets?.items?.[0];
+      const collateralUsd = Number(market?.state?.collateralAssetsUsd);
+      const borrowUsd = Number(market?.state?.borrowAssetsUsd);
+      const netEquityUsd = collateralUsd - borrowUsd;
+
+      if (
+        Number.isFinite(collateralUsd) &&
+        Number.isFinite(borrowUsd) &&
+        netEquityUsd > 0 &&
+        borrowUsd > 0
+      ) {
+        const leverage = collateralUsd / netEquityUsd;
+        const borrowApyPct =
+          Number(market.state.netBorrowApy ?? market.state.borrowApy) * 100;
+        const loopApyBase =
+          ssftApyBase * leverage - borrowApyPct * (leverage - 1);
+
+        if (Number.isFinite(loopApyBase)) {
+          pools.push({
+            pool: `${SSFT_USD_ETH}-morpho-loop-ethereum`.toLowerCase(),
+            token: null,
+            chain: 'Ethereum',
+            project: 'flying-tulip-ftusd',
+            symbol: 'ssftUSD-USDC',
+            tvlUsd: netEquityUsd,
+            apyBase: Math.max(0, loopApyBase),
+            underlyingTokens: [SSFT_USD_ETH, USDC_ETH],
+            poolMeta: `Morpho Blue loop (${leverage.toFixed(1)}x avg)`,
+            url: 'https://flyingtulip.com/ftusd/loop/?chainId=1',
+          });
+        }
+      }
+    } catch (_) {
+      // Best effort: never let a transient Morpho API error break existing pools.
+    }
   }
 
   return pools;
