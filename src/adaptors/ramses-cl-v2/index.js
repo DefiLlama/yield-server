@@ -4,7 +4,7 @@ const utils = require('../utils');
 const RAM = '0x555570a286f15ebdfe42b66ede2f724aa1ab5555';
 const PROJECT = 'ramses-cl-v2';
 const CHAIN = 'hyperliquid';
-const GATEWAY_API = 'https://gateway.kingdom.dev/hyperevm/api/pools';
+const GATEWAY_API = 'https://gateway.kingdom.dev/hyperevm/api/all-pools';
 
 async function apy() {
   // Fetch APR data from gateway API (let errors propagate for retry logic)
