@@ -5,7 +5,8 @@ const utils = require('../utils');
 const DETAILS_URL = 'https://api.nest.credit/v1/vaults/details?live=true';
 const POSITIONS_URL = 'https://api.nest.credit/v1/vaults';
 const PLUME_CHAIN_ID = 98866;
-const SOLANA_USDC = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEVGTDm7EGtD1';
+// Nest API chain id for Solana mint inputs.
+const SOLANA_CHAIN_ID = 9999999;
 
 // Nest shares bridge across chains at the same address, so each chain gets its own pool sized by
 // that chain's supply. Nest API chain key -> [SDK chain, chain id, display name].
@@ -145,12 +146,20 @@ const vaultPools = async (v) => {
   if (mint) {
     const supply = Number(await utils.getTotalSupply(mint));
     if (supply > 0) {
+      // Deposit mints the vault accepts on Solana (case-sensitive, so not lowercased).
+      const underlyingTokens = [
+        ...new Set(
+          (v.mintInputs || [])
+            .filter((i) => i?.chainId === SOLANA_CHAIN_ID && i?.assetAddress)
+            .map((i) => i.assetAddress)
+        ),
+      ];
       solanaPool = {
         ...base,
         pool: mint,
         chain: utils.formatChain('solana'),
         tvlUsd: supply * price,
-        underlyingTokens: [SOLANA_USDC],
+        ...(underlyingTokens.length && { underlyingTokens }),
       };
     }
   }
