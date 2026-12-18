@@ -253,6 +253,11 @@ const CROSS_CHAIN_REWARD_TOKENS = {
   '1-0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48': 'coingecko:usd-coin',
 };
 
+// A campaign APR computed on a few hundred dollars of TVL can read in the
+// thousands of percent (monad earnAUSD WMON: ~2600%), so a stream above this is
+// dropped like a non-tradable one.
+const MAX_INCENTIVE_APY = 1;
+
 const incentivePriceKey = (asset) => {
   const { chainId, address } = splitId(asset);
   const chainName = chains[chainId]?.chainName;
@@ -308,16 +313,21 @@ async function fetchLpIncentives() {
       const counted = breakdown.filter((x) => {
         const tradable = prices[incentivePriceKey(x.asset)]?.price > 0;
         const token = incentiveRewardToken(chainId, x.asset);
-        if (!tradable || !token) {
+        const sane = x.absoluteApy <= MAX_INCENTIVE_APY;
+        if (!tradable || !token || !sane) {
           console.warn(
             `pendle-v2: dropping ${(x.absoluteApy * 100).toFixed(4)}pp of ${
               x.source
             } on ${key} paid in ${x.asset}, ${
-              tradable ? 'no identifier on the pool chain' : 'not tradable'
+              !tradable
+                ? 'not tradable'
+                : !token
+                ? 'no identifier on the pool chain'
+                : `above the ${MAX_INCENTIVE_APY * 100}% sanity cap`
             }`
           );
         }
-        return tradable && token;
+        return tradable && token && sane;
       });
 
       return [
