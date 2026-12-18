@@ -15,28 +15,21 @@ async function apy() {
 
     for (const pool of pools) {
       const poolAddress = pool.id.toLowerCase();
-      const lpApr = Number(pool.lpApr) || 0;
-
-      const apyBase = 0;
-      let apyReward = 0;
       const tickSpacing = parseInt(pool.tickSpacing);
+      const ranges = pool.recommendedRanges || [];
 
-      if (pool.recommendedRanges) {
-        if (tickSpacing === 1 || tickSpacing === 5) {
-          // On tickSpacing 1 pools the API sizes 'Wide' in ticks (3 ticks), not in % of price,
-          // so use the widest range there (the one covering the most liquidity).
-          const ranges = pool.recommendedRanges;
-          const wideRange =
-            ranges.find(range => range.name === 'Wide' && range.unit === 'pct') ||
-            ranges.reduce((widest, range) => (!widest || range.liquidityUsd > widest.liquidityUsd ? range : widest), null);
-          apyReward = wideRange ? wideRange.lpApr : lpApr;
-        } else {
-          const narrowRange = pool.recommendedRanges.find(range => range.name === 'Narrow');
-          apyReward = narrowRange ? narrowRange.lpApr : lpApr;
-        }
-      } else {
-        apyReward = lpApr;
-      }
+      // On tickSpacing 1 pools the API sizes 'Wide' in ticks (3 ticks), not in % of price,
+      // so use the widest range there (the one covering the most liquidity).
+      const range =
+        tickSpacing === 1 || tickSpacing === 5
+          ? ranges.find(r => r.name === 'Wide' && r.unit === 'pct') ||
+            ranges.reduce((widest, r) => (!widest || r.liquidityUsd > widest.liquidityUsd ? r : widest), null)
+          : ranges.find(r => r.name === 'Narrow');
+
+      // Fees kept by LPs are base yield; PHAR emissions are reward, and only an active gauge emits.
+      const src = range || pool;
+      const apyBase = Number(src.feeApr) || 0;
+      const apyReward = pool.hasActiveGauge ? Number(src.rewardApr) || 0 : 0;
 
       results.push({
         pool: `${poolAddress}-${utils.formatChain(CHAIN)}`.toLowerCase(),

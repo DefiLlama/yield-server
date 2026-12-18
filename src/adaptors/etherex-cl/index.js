@@ -15,22 +15,17 @@ async function apy() {
 
     for (const pool of pools) {
       const poolAddress = pool.id.toLowerCase();
-      const lpApr = Number(pool.lpApr) || 0;
 
+      // Gauged pools send swap fees to voters, so LPs earn only REX emissions, and a dead
+      // gauge emits none. The API's fee APR (dead-gauge pools) is sized on a few ticks of
+      // liquidity, so it is not published.
       const apyBase = 0;
       let apyReward = 0;
-      const tickSpacing = parseInt(pool.tickSpacing);
-
-      if (pool.recommendedRangesNew) {
-        if (tickSpacing === 1 || tickSpacing === 5) {
-          const wideRange = pool.recommendedRangesNew.find(range => range.name === 'Wide');
-          apyReward = wideRange ? wideRange.lpApr : lpApr;
-        } else {
-          const narrowRange = pool.recommendedRangesNew.find(range => range.name === 'Narrow');
-          apyReward = narrowRange ? narrowRange.lpApr : lpApr;
-        }
-      } else {
-        apyReward = lpApr;
+      if (pool.gauge.isAlive) {
+        const tickSpacing = parseInt(pool.tickSpacing);
+        const name = tickSpacing === 1 || tickSpacing === 5 ? 'Wide' : 'Narrow';
+        const range = (pool.recommendedRangesNew || []).find((r) => r.name === name);
+        apyReward = Number(range ? range.rewardApr : pool.lpApr - (pool.feeApr || 0)) || 0;
       }
 
       results.push({
