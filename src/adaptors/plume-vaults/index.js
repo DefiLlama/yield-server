@@ -21,6 +21,7 @@ const CHAINS = {
   robinhood: ['robinhood', 4663],
   avalanche: ['avax', 43114, 'Avalanche'],
   worldchain: ['wc', 480, 'World Chain'],
+  morph: ['morph', 2818],
 };
 
 const getPlumePusd = (vault) =>
@@ -92,10 +93,13 @@ const vaultPools = async (v) => {
     }
   }
 
-  // Share price in USD from the hub accountant on Plume (base asset is a USD stablecoin).
+  // Share price in USD from the hub accountant (base asset is a USD stablecoin); Plume unless the API names another hub.
+  const hubKey = Object.keys(v.chain || {}).find(
+    (key) => v.chain[key]?.accountantType === 'hub'
+  );
   const rate = await sdk.api.abi.call({
     target: v.accountantAddress,
-    chain: 'plume_mainnet',
+    chain: CHAINS[hubKey]?.[0] || 'plume_mainnet',
     abi: 'uint256:getRate',
   });
   const price = Number(rate.output) / 10 ** Number(v.decimals);
