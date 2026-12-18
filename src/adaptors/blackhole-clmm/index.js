@@ -69,37 +69,6 @@ const queryPrior = gql`
 }
 `;
 
-function getActiveAmounts({
-    liquidity,
-    currentTick,
-    tickSpacing,
-    decimals0,
-    decimals1
-}) {
-    const tickLower =
-        Math.floor(currentTick / tickSpacing) * tickSpacing
-
-    const tickUpper = tickLower + tickSpacing
-
-    const sqrtLower = 1.0001 ** (tickLower / 2)
-    const sqrtUpper = 1.0001 ** (tickUpper / 2)
-    const sqrtPrice = 1.0001 ** (currentTick / 2)
-
-    const amount0_raw =
-        liquidity * (sqrtUpper - sqrtPrice) /
-        (sqrtPrice * sqrtUpper)
-
-    const amount1_raw =
-        liquidity * (sqrtPrice - sqrtLower)
-
-    return {
-        amount0: amount0_raw / (10 ** decimals0),
-        amount1: amount1_raw / (10 ** decimals1),
-        tickLower,
-        tickUpper
-    }
-}
-
 async function getPoolVolumes(timestamp = null) {
     const [block, blockPrior] = await utils.getBlocks(CHAIN, timestamp, [
         SUBGRAPH,
@@ -216,8 +185,6 @@ const getGaugeApy = async () => {
           fee
           tickSpacing
           totalValueLockedUSD
-          liquidity
-          tick
           token0 {
             id
             symbol
@@ -347,20 +314,10 @@ const getGaugeApy = async () => {
 
         const tvlUsd = r0 * p0 + r1 * p1;
 
-        const activeAmounts = getActiveAmounts({
-            liquidity: Number(p.liquidity),
-            currentTick: Number(p.tick),
-            tickSpacing: Number(p.tickSpacing),
-            decimals0: Number(p.token0.decimals),
-            decimals1: Number(p.token1.decimals)
-        });
-
-        const activeTvlUsd = activeAmounts.amount0 * p0 + activeAmounts.amount1 * p1;
-
         const blackPrice = prices[BLACK.toLowerCase()] || 0;
         const apyReward =
-            activeTvlUsd > 0 && blackPrice > 0 && rewardRates[i] && rewardRates[i] !== '0'
-                ? ((rewardRates[i] / 1e18) * 86400 * 365 * blackPrice * 100) / activeTvlUsd
+            tvlUsd > 0 && blackPrice > 0 && rewardRates[i] && rewardRates[i] !== '0'
+                ? ((rewardRates[i] / 1e18) * 86400 * 365 * blackPrice * 100) / tvlUsd
                 : 0;
 
         const s = p.token0.symbol + '-' + p.token1.symbol;
