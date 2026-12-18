@@ -570,6 +570,7 @@ const excludedProtocols = [
   { id: '3196', slug: 'flowx-v2' }, // pools api (explore-stats/top-pools) removed 2026-12, vaults legacy withdraw-only
   { id: '4582', slug: 'flowx-v3' }, // pools api (explore-stats/top-pools) removed 2026-12
   { id: '7252', slug: 'ea-finance' },
+  { id: '3853', slug: 'chainflip-amm' },
 ];
 
 const excludeAdaptors = excludedProtocols.map((protocol) => protocol.slug);
