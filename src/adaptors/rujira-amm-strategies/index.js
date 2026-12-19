@@ -152,7 +152,8 @@ const mapStrategyPool = (row) => {
   // and starts emitting automatically when its TVL and yield are available.
   if (tvlUsd === 0) return null;
 
-  // An idle strategy has no observed daily yield. Trades can still earn 0%.
+  // Only strategies with trades in the daily window qualify, even if they
+  // earned yield over the past week. An active strategy can still earn 0%.
   if (row.trades24h == null) return null;
   const trades24h = readDecimal(row.trades24h, `${type} 24-hour trade count`);
   if (!Number.isSafeInteger(trades24h) || trades24h < 0) {
