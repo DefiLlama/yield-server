@@ -245,7 +245,109 @@ async function fetchPoolsVolumes(chain, pools, routers) {
   })
 }
 
-async function poolApys(chainId, pools) {
+// A breakdown asset is `<chainId>-<address>` and is not always on the market's
+// own chain: ethereum superUSDC/superWETH are paid in base sUP, bsc/monad/xlayer
+// USDat in ethereum USDC. A rewardTokens entry is read on the pool's own chain,
+// so a cross-chain asset needs a chain agnostic id instead of its address.
+const CROSS_CHAIN_REWARD_TOKENS = {
+  '1-0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48': 'coingecko:usd-coin',
+};
+
+// A campaign APR computed on a few hundred dollars of TVL can read in the
+// thousands of percent (monad earnAUSD WMON: ~2600%), so a stream above this is
+// dropped like a non-tradable one.
+const MAX_INCENTIVE_APY = 1;
+
+const incentivePriceKey = (asset) => {
+  const { chainId, address } = splitId(asset);
+  const chainName = chains[chainId]?.chainName;
+  return chainName && `${chainName}:${address}`.toLowerCase();
+};
+
+const incentiveRewardToken = (chainId, asset) => {
+  const { chainId: assetChainId, address } = splitId(asset);
+  return assetChainId === String(chainId)
+    ? address.toLowerCase()
+    : CROSS_CHAIN_REWARD_TOKENS[`${assetChainId}-${address.toLowerCase()}`];
+};
+
+// Pendle folds the LP's share of every non-PENDLE incentive stream into
+// `aggregatedApy` as `lpRewardApy` (today EXTERNAL_REWARD and PORTAL_INCENTIVE
+// on active markets, other labels such as PLASMA_INCENTIVE elsewhere).
+// /markets/active does not carry it and the per-market endpoints are one call
+// per market, so read every active market at once here.
+async function fetchLpIncentives() {
+  const { markets } = (
+    await axios.get(
+      'https://api-v2.pendle.finance/core/v1/markets/all?isActive=true'
+    )
+  ).data;
+
+  const breakdowns = markets.map((m) => [
+    `${m.chainId}-${m.address.toLowerCase()}`,
+    m.lpRewardApyBreakdown ?? [],
+  ]);
+  const assets = [
+    ...new Set(
+      breakdowns.flatMap(([, breakdown]) =>
+        breakdown.map((x) => incentivePriceKey(x.asset)).filter(Boolean)
+      )
+    ),
+  ];
+  const prices = await utils.getPriceApiCoins(assets);
+  // getPriceApiCoins logs and returns what it got, but an empty answer here is
+  // an outage rather than a verdict: every stream would read as non-tradable
+  // and every incentivised market would silently lose its apyReward.
+  if (assets.length && !Object.keys(prices).length) {
+    throw new Error('pendle-v2: no price for any lp incentive reward asset');
+  }
+
+  return Object.fromEntries(
+    breakdowns.map(([key, breakdown]) => {
+      const [chainId] = key.split('-');
+      // README: apyReward must not include non-tradable incentives. A stream is
+      // only counted when its asset has a price on its own chain (base sUP, the
+      // Superform staking receipt, has none: no pool, no listing) and can be
+      // named on the pool's chain. An uncounted stream is campaign money, not
+      // organic yield, so it leaves apyBase without entering apyReward.
+      const counted = breakdown.filter((x) => {
+        const tradable = prices[incentivePriceKey(x.asset)]?.price > 0;
+        const token = incentiveRewardToken(chainId, x.asset);
+        const sane = x.absoluteApy <= MAX_INCENTIVE_APY;
+        if (!tradable || !token || !sane) {
+          console.warn(
+            `pendle-v2: dropping ${(x.absoluteApy * 100).toFixed(4)}pp of ${
+              x.source
+            } on ${key} paid in ${x.asset}, ${
+              !tradable
+                ? 'not tradable'
+                : !token
+                ? 'no identifier on the pool chain'
+                : `above the ${MAX_INCENTIVE_APY * 100}% sanity cap`
+            }`
+          );
+        }
+        return tradable && token && sane;
+      });
+
+      return [
+        key,
+        {
+          // the whole breakdown is inside aggregatedApy and must leave apyBase
+          apy: breakdown.reduce((acc, x) => acc + x.absoluteApy, 0) * 100,
+          rewardApy: counted.reduce((acc, x) => acc + x.absoluteApy, 0) * 100,
+          tokens: [
+            ...new Set(
+              counted.map((x) => incentiveRewardToken(chainId, x.asset))
+            ),
+          ],
+        },
+      ];
+    })
+  );
+}
+
+async function poolApys(chainId, pools, lpIncentives) {
   // support swap volumes on pool
   const poolWithVolumes = chains[chainId].disabledVolume
     ? pools
@@ -255,17 +357,31 @@ async function poolApys(chainId, pools) {
       });
 
   return poolWithVolumes.map((p) => {
-    const apyReward = p.details.pendleApy * 100;
+    const incentives = lpIncentives[`${chainId}-${p.address.toLowerCase()}`];
+    if (!incentives) {
+      console.warn(
+        `pendle-v2: no incentive breakdown for ${chains[chainId].chainName} ${p.address}, its apyBase may still include incentives`
+      );
+    }
+    const incentiveApy = incentives?.apy ?? 0;
+    const pendleApy = p.details.pendleApy * 100;
+    const apyReward = pendleApy + (incentives?.rewardApy ?? 0);
     return {
       pool: p.address,
       chain: utils.formatChain(chains[chainId].chainName),
       project: 'pendle-v2',
       symbol: p.name,
       tvlUsd: p.details.liquidity,
-      apyBase: (p.details.aggregatedApy - p.details.pendleApy) * 100,
+      apyBase:
+        (p.details.aggregatedApy - p.details.pendleApy) * 100 - incentiveApy,
       ...(apyReward > 0 && {
         apyReward,
-        rewardTokens: [chains[chainId].PENDLE],
+        rewardTokens: [
+          ...(pendleApy > 0 ? [chains[chainId].PENDLE] : []),
+          ...(incentives?.tokens ?? []).filter(
+            (t) => t.toLowerCase() !== chains[chainId].PENDLE.toLowerCase()
+          ),
+        ],
       }),
       underlyingTokens: [splitId(p.pt).address, splitId(p.sy).address].map(resolveToken),
       searchTokenOverride: resolveToken(splitId(p.underlyingAsset).address),
@@ -298,6 +414,7 @@ function ptApys(chainId, pools) {
 async function apy() {
   const date = new Date();
   const poolsFiltered = [];
+  const lpIncentives = await fetchLpIncentives();
 
   await Promise.all(
     Object.keys(chains).map(async (chainId) => {
@@ -306,7 +423,7 @@ async function apy() {
           `https://api-v2.pendle.finance/core/v1/${chainId}/markets/active`
         )
       ).data.markets;
-      const poolApysList = await poolApys(chainId, pools)
+      const poolApysList = await poolApys(chainId, pools, lpIncentives)
       const ptApysList = ptApys(chainId, pools)
 
       const yieldPools = [poolApysList, ptApysList]
