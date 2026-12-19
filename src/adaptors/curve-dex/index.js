@@ -22,6 +22,21 @@ const assetTypeMapping = {
   eth: 'ethereum:0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2',
 };
 
+// Curve's API has mispriced Polygon Aave amTokens (amWBTC and amWETH were
+// ~33x too low on 2026-12-15), which also corrupts pool.usdTotal. Price these
+// tokens from DefiLlama coins instead.
+const polygonAmTokenPriceKeys = {
+  '0x5c2ed810328349100a66b82b78a1791b101c9d61':
+    'polygon:0x5c2ed810328349100a66b82b78a1791b101c9d61',
+  '0x28424507fefb6f7f8e9d3860f56504e4e5f5f390':
+    'polygon:0x28424507fefb6f7f8e9d3860f56504e4e5f5f390',
+};
+
+const amTokenPriceKey = (coin) => {
+  if (!coin || !coin.address) return undefined;
+  return polygonAmTokenPriceKeys[String(coin.address).toLowerCase()];
+};
+
 const sanitizeText = (value) =>
   typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, '').trim() : value;
 
@@ -349,7 +364,10 @@ const main = async () => {
   const priceCrv = getPriceCrv(Object.values(ethereumPools));
 
   // get wbtc and weth price which we use for reward APR in case totalSupply field = 0
-  const coins = Object.values(assetTypeMapping).join(',').toLowerCase();
+  const coins = [
+    ...Object.values(assetTypeMapping),
+    ...Object.values(polygonAmTokenPriceKeys),
+  ].join(',').toLowerCase();
   const underlyingPrices = (await utils.getPriceApiData(`/prices/current/${coins}`)).coins;
 
   // const celoApy = (
@@ -468,15 +486,21 @@ const main = async () => {
       // am3CRV
       const am3CRV = '0xE7a24EF0C5e95Ffb0f6684b813A78F2a3AD7D171';
       const x = pool.coins.find((c) => c.address === am3CRV && c.usdPrice > 2);
+      const hasMispricedAmToken =
+        blockchainId === 'polygon' && pool.coins.some((c) => amTokenPriceKey(c));
 
       let tvlUsd;
-      if (x) {
+      if (x || hasMispricedAmToken) {
         tvlUsd = pool.coins
-          .map((c) =>
-            c.address === am3CRV
-              ? (c.poolBalance / `1e${c.decimals}`) * 1
-              : (c.poolBalance / `1e${c.decimals}`) * c.usdPrice
-          )
+          .map((c) => {
+            const balance = c.poolBalance / `1e${c.decimals}`;
+            if (c.address === am3CRV) {
+              return balance * (x ? 1 : c.usdPrice);
+            }
+            const priceKey = hasMispricedAmToken ? amTokenPriceKey(c) : undefined;
+            const price = (priceKey && underlyingPrices[priceKey]?.price) || c.usdPrice;
+            return balance * price;
+          })
           .reduce((a, b) => a + b, 0);
       } else {
         tvlUsd = pool.usdTotal;
