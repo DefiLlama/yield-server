@@ -50,7 +50,9 @@ const STRATEGIES_QUERY = gql`
                 }
               }
               tvl
+              trades24h: trades(window: { unit: DAY, value: 1 })
               apr24h: apr(range: { trailing: { unit: DAY, value: 1 } })
+              apr7d: apr(range: { trailing: { unit: DAY, value: 7 } })
             }
           }
         }
@@ -150,6 +152,14 @@ const mapStrategyPool = (row) => {
   // and starts emitting automatically when its TVL and yield are available.
   if (tvlUsd === 0) return null;
 
+  // An idle strategy has no observed daily yield. Trades can still earn 0%.
+  if (row.trades24h == null) return null;
+  const trades24h = readDecimal(row.trades24h, `${type} 24-hour trade count`);
+  if (!Number.isSafeInteger(trades24h) || trades24h < 0) {
+    throw new Error('Rujira Analytics v2 returned an invalid AMM trade count');
+  }
+  if (trades24h === 0) return null;
+
   const apyBase = readPercent(row.apr24h, `${type} 24-hour APR`);
   if (apyBase === null) return null;
 
@@ -177,6 +187,7 @@ const mapStrategyPool = (row) => {
     symbol: `${base.metadata.symbol}-${quote.metadata.symbol}`,
     tvlUsd,
     apyBase,
+    apyBase7d: readPercent(row.apr7d, `${type} 7-day APR`),
     underlyingTokens: [base.asset, quote.asset],
     // CCL/DCL positions are individually owned, not a fungible LP token.
     token: null,
