@@ -143,6 +143,10 @@ const SWAP_EVENT =
 const DYNAMIC_FEE_FLAG = 0x800000;
 const PAGE_SIZE = 1000;
 const TVL_MIN = 50000;
+// historical block queries fail once the subgraph indexers prune the block.
+// poolDayDatas still serves daily TVL and volume without a block, so carry the
+// latest row in this window forward for pools that had no activity that day.
+const HISTORICAL_DAY_WINDOW_DAYS = 7;
 // the fallback subgraph prices tokens itself and gets it wrong often enough that
 // its own tvl is only usable as a coarse prefilter; utils.tvl decides the real floor
 const FALLBACK_PREFILTER_TVL = 5000;
@@ -494,26 +498,47 @@ const topLvl = async (chainString, url, timestamp) => {
         1) *
       86400;
 
-    let [dataNow, volumesByPoolId] = await Promise.all([
-      fetchAllPools(url, block, TVL_ORDERED_CHAINS.has(chainString)),
-      fetchDayVolumes(
-        url,
-        previousDay,
-        1,
-        `pool_: {totalValueLockedUSD_gte: ${TVL_MIN}}`,
-        block
-      ),
-    ]);
+    let dataNow;
+    let volumesByPoolId;
+    let usedHistoricalDayData = false;
 
-    dataNow = dataNow.map((p) => ({
-      ...p,
-      reserve0: p.totalValueLockedToken0,
-      reserve1: p.totalValueLockedToken1,
-    }));
-    dataNow = dataNow.filter((p) => !hasInvalidTokenTvl(p));
+    try {
+      [dataNow, volumesByPoolId] = await Promise.all([
+        fetchAllPools(url, block, TVL_ORDERED_CHAINS.has(chainString)),
+        fetchDayVolumes(
+          url,
+          previousDay,
+          1,
+          `pool_: {totalValueLockedUSD_gte: ${TVL_MIN}}`,
+          block
+        ),
+      ]);
+
+      dataNow = dataNow.map((p) => ({
+        ...p,
+        reserve0: p.totalValueLockedToken0,
+        reserve1: p.totalValueLockedToken1,
+      }));
+      dataNow = dataNow.filter((p) => !hasInvalidTokenTvl(p));
+    } catch (e) {
+      if (timestamp === null) throw e;
+      console.error(
+        `uniswap-v4: ${chainString} historical block ${block} unavailable, using day data: ${String(
+          e.message
+        ).slice(0, 300)}`
+      );
+      ({ dataNow, volumesByPoolId } = await fetchHistoricalDayData(
+        chainString,
+        url,
+        timestamp,
+        previousDay
+      ));
+      usedHistoricalDayData = true;
+    }
 
     // fees and the principal are read at the current block
-    dataNow = await priceAboveTvlMin(dataNow, chainString, timestamp === null);
+    if (!usedHistoricalDayData)
+      dataNow = await priceAboveTvlMin(dataNow, chainString, timestamp === null);
 
     const hookFeesUsd = await fetchHookFeesUsd(
       chainString,
@@ -655,6 +680,148 @@ const fetchDayVolumes = async (
   }
 
   return volumesByPoolId;
+};
+
+const historicalDayDataQuery = (firstDay, lastDay, idCursor) => gql`
+  {
+    poolDayDatas(first: ${PAGE_SIZE}, orderBy: id, orderDirection: asc, where: {date_gte: ${firstDay}, date_lte: ${lastDay}, id_gt: "${idCursor}", tvlUSD_gte: ${TVL_MIN}}) {
+      id
+      date
+      tvlUSD
+      sqrtPrice
+      volumeUSD
+      volumeToken0
+      feesUSD
+      pool {
+        id
+      }
+    }
+  }
+`;
+
+const fetchHistoricalDayRows = async (url, firstDay, lastDay) => {
+  const rows = [];
+  let idCursor = '';
+
+  while (true) {
+    const data = await requestWithRetry(
+      url,
+      historicalDayDataQuery(firstDay, lastDay, idCursor)
+    );
+    const page = data.poolDayDatas ?? [];
+    rows.push(...page);
+    if (page.length < PAGE_SIZE) break;
+    idCursor = page[page.length - 1].id;
+  }
+
+  return rows;
+};
+
+const fetchHistoricalDayDataFrom = async (
+  chainString,
+  url,
+  timestamp,
+  previousDay
+) => {
+  const snapshotDay = Math.floor(Number(timestamp) / 86400) * 86400;
+  const firstDay = snapshotDay - (HISTORICAL_DAY_WINDOW_DAYS - 1) * 86400;
+  const rows = await fetchHistoricalDayRows(url, firstDay, snapshotDay);
+  const latestByPool = {};
+  const volumesByPoolId = {};
+
+  for (const dayData of rows) {
+    const poolId = dayData.pool.id;
+    const date = Number(dayData.date);
+    if (!latestByPool[poolId] || date > Number(latestByPool[poolId].date))
+      latestByPool[poolId] = dayData;
+
+    if (date === previousDay) {
+      volumesByPoolId[poolId] = {
+        volumeUSD1d: Number(dayData.volumeUSD),
+        feeUSD1d: Number(dayData.feesUSD),
+        token0Volume1d: Number(dayData.volumeToken0),
+      };
+    }
+  }
+
+  const poolIds = Object.entries(latestByPool)
+    .filter(([, dayData]) => Number(dayData.tvlUSD) >= TVL_MIN)
+    .map(([poolId]) => poolId);
+  if (!poolIds.length) return { dataNow: [], volumesByPoolId };
+
+  const metadata = [];
+  for (let start = 0; start < poolIds.length; start += 100) {
+    const data = await requestWithRetry(
+      url,
+      poolsByIdQuery(poolIds.slice(start, start + 100))
+    );
+    metadata.push(...(data.pools ?? []));
+  }
+
+  const tokenKeys = Array.from(
+    new Set(
+      metadata.flatMap((pool) => [
+        `${chainString}:${pool.token0.id.toLowerCase()}`,
+        `${chainString}:${pool.token1.id.toLowerCase()}`,
+      ])
+    )
+  );
+  const prices = await utils.getPriceApiCoins(tokenKeys);
+  const poolsById = Object.fromEntries(metadata.map((pool) => [pool.id, pool]));
+  const dataNow = poolIds
+    .map((poolId) => {
+      const pool = poolsById[poolId];
+      if (!pool) return null;
+      const dayData = latestByPool[poolId];
+      const price0 =
+        prices[`${chainString}:${pool.token0.id.toLowerCase()}`]?.price;
+      const price1 =
+        prices[`${chainString}:${pool.token1.id.toLowerCase()}`]?.price;
+      if (price0 === undefined && price1 === undefined) return null;
+      const pricedPool = {
+        ...pool,
+        sqrtPrice: dayData.sqrtPrice,
+        price0,
+        price1,
+      };
+      if (!isAtMarketPrice(pricedPool)) return null;
+      const key = poolKeyOf(pool, Number(pool.feeTier));
+      return {
+        ...pricedPool,
+        feeTier: key ? key[2] : Number(pool.feeTier),
+        totalValueLockedUSD: Number(dayData.tvlUSD),
+      };
+    })
+    .filter(Boolean);
+
+  return { dataNow, volumesByPoolId };
+};
+
+const fetchHistoricalDayData = async (
+  chainString,
+  url,
+  timestamp,
+  previousDay
+) => {
+  const candidates = [url, fallbackChains[chainString]?.backupUrl].filter(
+    Boolean
+  );
+  let lastError;
+
+  for (const candidate of candidates) {
+    try {
+      return await fetchHistoricalDayDataFrom(
+        chainString,
+        candidate,
+        timestamp,
+        previousDay
+      );
+    } catch (e) {
+      lastError = e;
+    }
+  }
+
+  throw lastError;
 };
 
 const topLvlDayData = async (chainString, url) => {
