@@ -558,12 +558,16 @@ exports.apy = (pool, dataPrior1d, dataPrior7d, version) => {
     if (pool['volumeUSD1d'] === 0 && poolDataPrior1D) {
       const volumeToken0 =
         Number(pool.volumeToken0) - Number(poolDataPrior1D.volumeToken0);
-      pool['volumeUSD1d'] = volumeToken0 * pool.price0;
+      // price0 is undefined when token0 has no coins.llama.fi price; multiplying
+      // by it yields NaN, which drops the whole pool from the adapter output
+      const volumeUSD1d = volumeToken0 * pool.price0;
+      if (Number.isFinite(volumeUSD1d)) pool['volumeUSD1d'] = volumeUSD1d;
     }
     if (pool['volumeUSD7d'] === 0 && poolDataPrior7D) {
       const volumeToken0 =
         Number(pool.volumeToken0) - Number(poolDataPrior7D.volumeToken0);
-      pool['volumeUSD7d'] = volumeToken0 * pool.price0;
+      const volumeUSD7d = volumeToken0 * pool.price0;
+      if (Number.isFinite(volumeUSD7d)) pool['volumeUSD7d'] = volumeUSD7d;
     }
   }
 
