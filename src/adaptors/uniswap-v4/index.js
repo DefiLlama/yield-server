@@ -148,7 +148,14 @@ const TVL_MIN = 50000;
 const FALLBACK_PREFILTER_TVL = 5000;
 const SUSPECT_TVL_USD = 1e8;
 const MIN_VOLUME_TO_TVL_RATIO = 1e-5;
-const MAX_VOLUME_TO_TVL_RATIO = 1e4;
+// a real pool does not turn over more than 1,000x its TVL in a day; the
+// subgraph has returned ~1,300x on $14k pools (ENA-USDC 2026-03-26), so keep
+// the cap below those corruptions and well above the ~275x legitimate max
+const MAX_VOLUME_TO_TVL_RATIO = 1e3;
+// a static pool's subgraph feesUSD cannot exceed its fee tier applied to volume
+const MAX_FEE_TO_VOLUME_TOLERANCE = 1.5;
+// above 10% a pool is a launchpad's or abandoned; the flag is a hook's own fee
+const MAX_CANDIDATE_FEE = 100000;
 const MAX_PRICE_DIVERGENCE = 2;
 
 const POOL_FIELDS = `
@@ -274,6 +281,17 @@ const hasImplausibleVolume = (pool) =>
   pool.tvlUsd > 0 &&
   Number(pool.volumeUsd1d || 0) / pool.tvlUsd > MAX_VOLUME_TO_TVL_RATIO;
 
+const hasImplausibleFees = (pool, volumeUsd, feeUsd) => {
+  if (isDynamicFeePool(pool.feeTier) || !feeUsd || feeUsd <= 0) return false;
+  const feeTier = Number(pool.feeTier);
+  if (!Number.isFinite(feeTier) || feeTier < 0 || feeTier > MAX_CANDIDATE_FEE)
+    return true;
+  return (
+    !volumeUsd ||
+    feeUsd > volumeUsd * (feeTier / 1e6) * MAX_FEE_TO_VOLUME_TOLERANCE
+  );
+};
+
 const poolIdOf = (poolKey) =>
   ethers.utils.keccak256(
     ethers.utils.defaultAbiCoder.encode(
@@ -298,8 +316,6 @@ const poolKeyOf = (pool, lpFee) => {
   return fee === undefined ? undefined : keyWithFee(fee);
 };
 
-// above 10% a pool is a launchpad's or abandoned; the flag is a hook's own fee
-const MAX_CANDIDATE_FEE = 100000;
 const isCandidateFee = (fee) =>
   isDynamicFeePool(fee) || Number(fee) <= MAX_CANDIDATE_FEE;
 
@@ -542,12 +558,15 @@ const topLvl = async (chainString, url, timestamp) => {
             volumeUSD1d,
             protocolFeeInSubgraphFees(pool)
           );
+      const usableFeeUSD1d = hasImplausibleFees(pool, volumeUSD1d, feeUSD1d)
+        ? undefined
+        : feeUSD1d;
 
       let apy;
-      if (feeUSD1d === undefined) {
+      if (usableFeeUSD1d === undefined) {
         apy = undefined;
-      } else if (pool.totalValueLockedUSD > 0 && feeUSD1d > 0) {
-        apy = (feeUSD1d * 365 * 100) / pool.totalValueLockedUSD;
+      } else if (pool.totalValueLockedUSD > 0 && usableFeeUSD1d > 0) {
+        apy = (usableFeeUSD1d * 365 * 100) / pool.totalValueLockedUSD;
       } else {
         apy = 0;
       }
@@ -722,6 +741,9 @@ const topLvlDayData = async (chainString, url) => {
             volumeUSD1d,
             protocolFeeInSubgraphFees(pool)
           );
+      const usableFeeUSD1d = hasImplausibleFees(pool, volumeUSD1d, feeUSD1d)
+        ? undefined
+        : feeUSD1d;
       const feeUSD7d =
         hasFullWeek && !isDynamic
           ? lpFeesUsd(
@@ -739,7 +761,10 @@ const topLvlDayData = async (chainString, url) => {
       return {
         ...formatPool(chainString, {
           ...pool,
-          apyBase: feeUSD1d === undefined ? undefined : toApy(feeUSD1d * 365),
+          apyBase:
+            usableFeeUSD1d === undefined
+              ? undefined
+              : toApy(usableFeeUSD1d * 365),
           volumeUsd1d: volumeUSD1d,
         }),
         apyBase7d: feeUSD7d === undefined ? undefined : toApy(feeUSD7d * 52),
