@@ -534,13 +534,6 @@ async function apy() {
             topPool.fees0_24h,
             topPool.fees1_24h
           );
-          const depthUsd = getLiquidityUsd(
-            token0,
-            token1,
-            topPool.depth0,
-            topPool.depth1
-          );
-
           const ve33Data = ve33DataByChainId.get(normalizeChainId(chainId));
           const ve33Pool = isVe33Pool(topPool);
           const ve33Reward = getVe33Reward(
@@ -549,9 +542,7 @@ async function apy() {
             tokenByAddr[normalizeTokenRef(chainId, STONX_ADDRESS)],
             tvlUsd
           );
-          const apyBase = ve33Pool
-            ? 0
-            : (feesUsd * 100 * 365) / (depthUsd || tvlUsd);
+          const apyBase = ve33Pool ? 0 : (feesUsd * 100 * 365) / tvlUsd;
           const rewardTokens = new Set(campaignReward?.rewardTokens || []);
           if (ve33Reward) {
             rewardTokens.add(formatTokenAddress(chainId, STONX_ADDRESS));
