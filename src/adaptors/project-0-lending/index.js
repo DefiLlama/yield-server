@@ -49,7 +49,7 @@ const getApy = async () => {
       return {
         pool: `project-0-${bank.bank}`,
         chain: 'Solana',
-        project: 'project-0',
+        project: 'project-0-lending',
         symbol: bank.symbol || 'UNKNOWN',
         underlyingTokens: mint ? [mint] : undefined,
         tvlUsd: liquidityUsd,
