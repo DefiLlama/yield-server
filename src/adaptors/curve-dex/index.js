@@ -26,6 +26,9 @@ const sanitizeText = (value) =>
   typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, '').trim() : value;
 
 const THREE_CRV_ADDRESS = '0x6c3F90f043a72FA612cbac8115EE7e52BDe6E490';
+// Curve's subgraph can return impossible daily APYs for dust pools
+// (for example 111906.75% on a $15.6k pool). Cap the 24h fee APY at 1000%.
+const MAX_CURVE_BASE_APY = 1_000;
 
 const crv = {
   ethereum: '0xD533a949740bb3306d119CC777fa900bA034cd52',
@@ -395,13 +398,17 @@ const main = async () => {
         ? gaugeAddressToExtraRewards[pool.gaugeAddress]
         : null;
 
-      const apyBase = subgraph
+      let apyBase = subgraph
         ? parseFloat(subgraph.latestDailyApy)
         : blockchainId === 'celo'
         ? celoApy.find((i) => i.poolAddress === address)?.apy
         : blockchainId === 'base'
         ? baseApy.find((i) => i.poolAddress === address)?.apy
         : 0;
+
+      if (Number.isFinite(apyBase) && apyBase > MAX_CURVE_BASE_APY) {
+        apyBase = MAX_CURVE_BASE_APY;
+      }
 
       const aprCrv = gauge?.is_killed
         ? 0
