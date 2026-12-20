@@ -7,6 +7,20 @@ const PROJECT = 'shadow-exchange-clmm';
 const CHAIN = 'sonic';
 const SUBGRAPH = 'https://shadow.kingdomsubgraph.com/subgraphs/name/core-pruned';
 
+// Shadow's recommended range APY divides fees/rewards by in-range liquidity and
+// can explode for near-empty ranges (128,583% on a $12.8k wS-stS pool on
+// 2026-11-19 and 63,767% on wS-Anon today). Treat values above 10,000% as
+// invalid and omit them instead of publishing impossible yields.
+const MAX_SHADOW_APY = 10_000;
+const sanitizeApy = (value) => {
+  if (value === null || value === undefined || value === '') return undefined;
+  const number = Number(value);
+  if (!Number.isFinite(number) || number < 0 || number > MAX_SHADOW_APY) {
+    return undefined;
+  }
+  return number;
+};
+
 const poolsQuery = gql`
   query getPools($first: Int!, $skip: Int!) {
     clPools(
@@ -133,13 +147,16 @@ async function apy() {
           range = apiPool.recommendedRangesNew.find(r => r.name === 'Narrow');
         }
         if (range) {
-          apyBase = range.feeApr || 0;
-          apyReward = range.rewardApr || 0;
+          apyBase = range.feeApr == null ? 0 : sanitizeApy(range.feeApr);
+          apyReward =
+            range.rewardApr == null ? 0 : sanitizeApy(range.rewardApr);
         } else {
-          apyReward = apiData.lpApr || 0;
+          apyReward =
+            apiData.lpApr == null ? 0 : sanitizeApy(apiData.lpApr);
         }
       } else {
-        apyReward = apiData.lpApr || 0;
+        apyReward =
+          apiData.lpApr == null ? 0 : sanitizeApy(apiData.lpApr);
       }
 
       results.push({
@@ -179,4 +196,5 @@ module.exports = {
   protocolId: '5570',
   timetravel: false,
   apy: apy,
+  sanitizeApy,
 };
