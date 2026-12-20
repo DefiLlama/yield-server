@@ -18,9 +18,24 @@ const factories = {
   base: '0x8909Dc15e40173Ff4699343b6eB8132c65e18eC6',
 };
 
+// /yields hides pools under $10k TVL; page down to half of that so the
+// trackedReserveETH ordering cannot cut a displayed pool off at a page boundary
+const MIN_TVL_USD = 10_000;
+const PAGE_SIZE = 1000;
+const MAX_PAGES = 20;
+const PRIOR_ID_BATCH = 1000;
+
+// real ethereum uniswap-v2 pairs, but yield-server's pool-ownership map still
+// assigns these pool keys to uniswap-v3 from stale 2022 config rows, so
+// emitting them would collide with that project's config_id
+const POOL_KEYS_OWNED_BY_OTHER_PROJECT = new Set([
+  '0x3ab1e247afecef38619dbeb4905b8c340fb8648d',
+  '0x01e6dd22de77b0742f77d428a484d23fd2694536',
+]);
+
 const query = gql`
-  {
-    pairs(first: 1000, orderBy: trackedReserveETH, orderDirection: desc block: {number: <PLACEHOLDER>}) {
+  query Pairs($skip: Int!, $block: Int!) {
+    pairs(first: ${PAGE_SIZE}, skip: $skip, orderBy: trackedReserveETH, orderDirection: desc, block: {number: $block}) {
       id
       reserve0
       reserve1
@@ -37,11 +52,11 @@ const query = gql`
   }
 `;
 
-const queryPrior = gql`
-  {
-    pairs (first: 1000 orderBy: trackedReserveETH orderDirection: desc block: {number: <PLACEHOLDER>}) { 
-      id 
-      volumeUSD 
+const queryPriorById = gql`
+  query PairsPriorById($ids: [ID!]!, $block: Int!) {
+    pairs(first: ${PRIOR_ID_BATCH}, where: { id_in: $ids }, block: {number: $block}) {
+      id
+      volumeUSD
     }
   }
 `;
@@ -49,10 +64,16 @@ const queryPrior = gql`
 const TRANSIENT_GATEWAY_ERROR =
   /bad indexers|expected value at line 1|indexer not available/i;
 
-const requestWithRetry = async (url, query, retries = 3, delayMs = 1000) => {
+const requestWithRetry = async (
+  url,
+  query,
+  variables,
+  retries = 3,
+  delayMs = 1000
+) => {
   for (let attempt = 0; ; attempt++) {
     try {
-      return await request(url, query);
+      return await request(url, query, variables);
     } catch (e) {
       if (attempt === retries || !TRANSIENT_GATEWAY_ERROR.test(e.message))
         throw e;
@@ -61,14 +82,43 @@ const requestWithRetry = async (url, query, retries = 3, delayMs = 1000) => {
   }
 };
 
-const topLvl = async (
-  chainString,
-  url,
-  query,
-  queryPrior,
-  version,
-  timestamp
-) => {
+const fetchPairsPage = async (url, block, skip) => {
+  const { pairs } = await requestWithRetry(url, query, { block, skip });
+  return pairs;
+};
+
+// the subgraph orders pairs by trackedReserveETH, which follows USD TVL, so the
+// last pair of a page tells us where the page's value floor sits
+const fetchCurrentPairs = async (url, chainString, block) => {
+  const pairs = [];
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const rows = await fetchPairsPage(url, block, page * PAGE_SIZE);
+    pairs.push(
+      ...rows.filter((row) => !POOL_KEYS_OWNED_BY_OTHER_PROJECT.has(row.id))
+    );
+    if (rows.length < PAGE_SIZE) break;
+
+    const lastRow = rows[rows.length - 1];
+    const [{ totalValueLockedUSD }] = await utils.tvl([lastRow], chainString);
+    if (!(totalValueLockedUSD >= MIN_TVL_USD / 2)) break;
+  }
+  return pairs;
+};
+
+const fetchPriorVolumes = async (url, block, ids) => {
+  const pairs = [];
+  for (let index = 0; index < ids.length; index += PRIOR_ID_BATCH) {
+    const batch = ids.slice(index, index + PRIOR_ID_BATCH);
+    const response = await requestWithRetry(url, queryPriorById, {
+      ids: batch,
+      block,
+    });
+    pairs.push(...response.pairs);
+  }
+  return pairs;
+};
+
+const topLvl = async (chainString, url, version, timestamp) => {
   const timestampForBlocks =
     timestamp != null ? Number(timestamp) : Math.floor(Date.now() / 1000);
   const [[block, blockPrior], [blockPrior7d]] = await Promise.all([
@@ -77,16 +127,12 @@ const topLvl = async (
   ]);
 
   // pull data
-  let queryC = query;
-  let queryPriorC = queryPrior;
-  let [dataNow, dataPrior, dataPrior7d] = await Promise.all([
-    requestWithRetry(url, queryC.replace('<PLACEHOLDER>', block)),
-    requestWithRetry(url, queryPriorC.replace('<PLACEHOLDER>', blockPrior)),
-    requestWithRetry(url, queryPriorC.replace('<PLACEHOLDER>', blockPrior7d)),
+  let dataNow = await fetchCurrentPairs(url, chainString, block);
+  const poolIds = dataNow.map((p) => p.id);
+  const [dataPrior, dataPrior7d] = await Promise.all([
+    fetchPriorVolumes(url, blockPrior, poolIds),
+    fetchPriorVolumes(url, blockPrior7d, poolIds),
   ]);
-  dataNow = dataNow.pairs;
-  dataPrior = dataPrior.pairs;
-  dataPrior7d = dataPrior7d.pairs;
 
   // calculate tvl
   dataNow = await utils.tvl(dataNow, chainString);
@@ -136,7 +182,7 @@ const main = async (timestamp = null) => {
       Object.entries(chains).map(async ([chain, url]) => {
         try {
           console.log(`Fetching data for ${chain}...`);
-          return await topLvl(chain, url, query, queryPrior, 'v2', timestamp);
+          return await topLvl(chain, url, 'v2', timestamp);
         } catch (err) {
           console.log(chain, err);
           return [];
