@@ -58,15 +58,17 @@ async function fetchAllPools(): Promise<PublicWhirlpool[]> {
     let next: string | undefined;
 
     for (; ;) {
-        const params = next
-            ? { next }
-            : {
-                sortBy: 'tvl',
-                sortDirection: 'desc',
-                minTvl: 10000,
-                size: 1000,
-                stats: '24h,7d',
-            };
+        // Keep the query parameters on every cursor page: sending `next` alone
+        // makes the API fall back to the default page size (50) and iterate the
+        // whole pool universe instead of paging through the selected list.
+        const params: Record<string, string | number> = {
+            sortBy: 'tvl',
+            sortDirection: 'desc',
+            minTvl: utils.MIN_TVL_USD,
+            size: 1000,
+            stats: '24h,7d',
+        };
+        if (next) params.next = next;
 
         const response = await axios.get(ORCA_API_BASE_URL, { params });
         const { data, meta } = (response.data || {}) as OrcaPoolsResponse;
