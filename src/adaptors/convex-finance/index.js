@@ -18,6 +18,13 @@ const maxSupply = 100000000; // * 1e18; //100 mil max supply
 const projectedAprTvlThr = 1e6;
 // max harvest lag (2x the 7d BaseRewardPool duration) for which we keep projecting a finished main reward
 const projectedAprMaxLag = 14 * 86400 * 1000;
+const maxBaseApyPct = 10000;
+const sanitizeBaseApy = (value) => {
+  if (value === null || value === undefined || value === '') return undefined;
+  const number = Number(value);
+  if (!Number.isFinite(number) || number > maxBaseApyPct) return undefined;
+  return number;
+};
 
 const main = async () => {
   const extraRewardsPrices = {};
@@ -441,9 +448,10 @@ const main = async () => {
 
       const poolId = pool.isLendingVault ? pool.id : poolObj?.id;
       // curve-apys keys pools as `ethereum-<pool address>` since 2026-11-08; keep the old id key as a fallback
-      const baseApy =
+      const baseApy = sanitizeBaseApy(
         curveApys[`ethereum-${pool.address?.toLowerCase()}`]?.baseApy ??
-        (poolId ? curveApys[poolId]?.baseApy : undefined);
+          (poolId ? curveApys[poolId]?.baseApy : undefined)
+      );
 
       return {
         pool: pool.lptoken,
@@ -497,4 +505,5 @@ module.exports = {
   timetravel: false,
   apy: main,
   url: 'https://curve.convexfinance.com/stake',
+  sanitizeBaseApy,
 };
