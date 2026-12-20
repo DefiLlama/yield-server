@@ -4,11 +4,9 @@ const { gql } = require('graphql-request');
 const utils = require('../utils');
 
 const abiSugar = require('./abiSugar.json');
-const abiSugarHelper = require('./abiSugarHelper.json');
 
 const AERO = '0x940181a94A35A4569E4529A3CDfB74e38FD98631';
 const sugar = '0x92294D631E995f1dd9CeE4097426e6a71aB87Bcf';
-const sugarHelper = '0x6d2D739bf37dFd93D804523c2dfA948EAf32f8E1';
 const nullAddress = '0x0000000000000000000000000000000000000000';
 const PROJECT = 'aerodrome-slipstream';
 const CHAIN = 'base';
@@ -16,8 +14,6 @@ const WEEK = 604800;
 const SUBGRAPH = sdk.graph.modifyEndpoint(
   'GENunSHWLBXm59mBSgPzQ8metBEp9YDfdqwFr91Av1UM'
 );
-
-const tickWidthMappings = { 1: 5, 50: 5, 100: 15, 200: 10, 2000: 2 };
 
 const gaugeFeesAbi = {
   name: 'gaugeFees',
@@ -339,80 +335,6 @@ const getGaugeApy = async ({
   );
   const prices = Object.assign({}, ...pricePages);
 
-  // Precompute tick bounds; null entries = pools with zero gauge liquidity.
-  const ZERO = { amount0: 0, amount1: 0 };
-  const bounds = allPoolsData.map((pool) => {
-    if (Number(pool.gauge_liquidity) == 0) return null;
-    const w =
-      tickWidthMappings[Number(pool.type)] !== undefined
-        ? tickWidthMappings[Number(pool.type)]
-        : 5;
-    return {
-      lowTick: Number(pool.tick) - w * Number(pool.type),
-      highTick: Number(pool.tick) + (w - 1) * Number(pool.type),
-    };
-  });
-
-  // Only active pools need sqrtRatio + amounts RPC calls.
-  // ~14% of active CL pools have zero gauge_liquidity — skip their calls entirely.
-  const activeIdx = [];
-  for (let i = 0; i < bounds.length; i++) if (bounds[i]) activeIdx.push(i);
-
-  // Batch 1+2: sqrtRatio at low and high ticks for active pools only.
-  const sqrtRatioAbi = abiSugarHelper.find(
-    (m) => m.name === 'getSqrtRatioAtTick'
-  );
-  const [lowRatios, highRatios] = await Promise.all([
-    sdk.api.abi.multiCall({
-      abi: sqrtRatioAbi,
-      calls: activeIdx.map((i) => ({
-        target: sugarHelper,
-        params: [bounds[i].lowTick],
-      })),
-      chain: 'base',
-      permitFailure: true,
-    }),
-    sdk.api.abi.multiCall({
-      abi: sqrtRatioAbi,
-      calls: activeIdx.map((i) => ({
-        target: sugarHelper,
-        params: [bounds[i].highTick],
-      })),
-      chain: 'base',
-      permitFailure: true,
-    }),
-  ]);
-
-  // Batch 3: amounts for liquidity — skip entries where either ratio failed.
-  const amountsAbi = abiSugarHelper.find(
-    (m) => m.name === 'getAmountsForLiquidity'
-  );
-  const amountsCalls = activeIdx.map((poolIdx, j) => {
-    const pool = allPoolsData[poolIdx];
-    const rA = lowRatios.output[j]?.output;
-    const rB = highRatios.output[j]?.output;
-    if (rA == null || rB == null) {
-      return { target: sugarHelper, params: [0, 0, 0, 0] };
-    }
-    return {
-      target: sugarHelper,
-      params: [pool.sqrt_ratio, rA, rB, pool.gauge_liquidity],
-    };
-  });
-  const amountsRes = await sdk.api.abi.multiCall({
-    abi: amountsAbi,
-    calls: amountsCalls,
-    chain: 'base',
-    permitFailure: true,
-  });
-
-  // Map back: all pools default to ZERO, active pools overwritten on success.
-  const allStakedData = new Array(allPoolsData.length).fill(ZERO);
-  for (let j = 0; j < activeIdx.length; j++) {
-    const out = amountsRes.output[j];
-    if (out?.success && out.output) allStakedData[activeIdx[j]] = out.output;
-  }
-
   // on-chain fee snapshots: full sugar pagination when the subgraph is
   // unhealthy, targeted per-pool multicalls for pools it doesn't index
   const now = Math.floor(Date.now() / 1000);
@@ -507,7 +429,7 @@ const getGaugeApy = async ({
     }
   }
 
-  const pools = allPoolsData.map((p, i) => {
+  const pools = allPoolsData.map((p) => {
     const token0Data = tokenByAddr.get(p.token0);
     const token1Data = tokenByAddr.get(p.token1);
 
@@ -520,22 +442,32 @@ const getGaugeApy = async ({
       (p.reserve0 / 10 ** token0Data.decimals) * p0 +
       (p.reserve1 / 10 ** token1Data.decimals) * p1;
 
-    // use wider staked TVL across many ticks
-    const stakedTvlUsd =
-      (allStakedData[i]['amount0'] / 10 ** token0Data.decimals) * p0 +
-      (allStakedData[i]['amount1'] / 10 ** token1Data.decimals) * p1;
+    // Only staked liquidity earns AERO; scale pool TVL by the staked share of active liquidity.
+    const stakedRatio =
+      Number(p.liquidity) > 0
+        ? Math.min(Number(p.gauge_liquidity) / Number(p.liquidity), 1)
+        : 0;
+    const stakedTvlUsd = tvlUsd * stakedRatio;
 
     const s = token0Data.symbol + '-' + token1Data.symbol;
 
-    const apyReward =
+    const aeroPrice = prices[`base:${AERO}`]?.price;
+    let apyReward;
+    if (p.gauge_alive === false || stakedTvlUsd === 0) {
+      apyReward = 0;
+    } else if (
+      Number.isFinite(Number(p.emissions)) &&
+      Number.isFinite(aeroPrice) &&
       stakedTvlUsd > 0
-        ? (((p.emissions / 1e18) *
-            86400 *
-            365 *
-            prices[`base:${AERO}`]?.price) /
-            stakedTvlUsd) *
-          100
-        : 0;
+    ) {
+      apyReward =
+        (((Number(p.emissions) / 1e18) *
+          86400 *
+          365 *
+          aeroPrice) /
+          stakedTvlUsd) *
+        100;
+    }
 
     const url =
       'https://aerodrome.finance/deposit?token0=' +
