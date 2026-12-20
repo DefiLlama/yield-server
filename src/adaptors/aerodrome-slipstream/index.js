@@ -343,6 +343,7 @@ const getGaugeApy = async ({
 
   let prevEpochFees = {};
   let fees24hAgo = null;
+  let fees7dAgo = null;
   let fetchFeesAtBlock = null;
   if (!skipHistoricalFees) {
     // Read the counters for the gauged pools we already hold rather than
@@ -385,7 +386,7 @@ const getGaugeApy = async ({
     };
 
     try {
-      const timestamps = [epochStart - 1];
+      const timestamps = [epochStart - 1, now - WEEK];
       if (elapsedSeconds > 86400) timestamps.push(now - 86400);
       const historicalBlocks = await utils.getBlocksByTime(timestamps, CHAIN);
       const fetches = [
@@ -394,11 +395,16 @@ const getGaugeApy = async ({
           HISTORICAL_FETCH_TIMEOUT_MS,
           'prev-epoch fee snapshot'
         ),
+        withTimeout(
+          fetchFeesAtBlock(historicalBlocks[1]),
+          HISTORICAL_FETCH_TIMEOUT_MS,
+          '7d fee snapshot'
+        ),
       ];
       if (elapsedSeconds > 86400) {
         fetches.push(
           withTimeout(
-            fetchFeesAtBlock(historicalBlocks[1]),
+            fetchFeesAtBlock(historicalBlocks[2]),
             HISTORICAL_FETCH_TIMEOUT_MS,
             '24h fee snapshot'
           )
@@ -413,13 +419,23 @@ const getGaugeApy = async ({
           results[0].reason?.message
         );
       }
-      if (results[1]?.status === 'fulfilled' && results[1].value) {
-        fees24hAgo = results[1].value;
+      if (results[1].status === 'fulfilled' && results[1].value) {
+        fees7dAgo = results[1].value;
       } else if (results[1]?.status === 'rejected') {
         console.log(
-          'Failed to fetch 24h fee snapshot:',
+          'Failed to fetch 7d fee snapshot:',
           results[1].reason?.message
         );
+      }
+      if (elapsedSeconds > 86400) {
+        if (results[2]?.status === 'fulfilled' && results[2].value) {
+          fees24hAgo = results[2].value;
+        } else if (results[2]?.status === 'rejected') {
+          console.log(
+            'Failed to fetch 24h fee snapshot:',
+            results[2].reason?.message
+          );
+        }
       }
     } catch (e) {
       console.log(
@@ -493,14 +509,17 @@ const getGaugeApy = async ({
         ? Number(fees.gauge_liquidity) / Number(fees.liquidity)
         : 1;
 
-    // 7d: previous epoch's full gauge fees (snapshot just before epoch reset)
-    let apyBase7d = null;
+    // gaugeFees is cumulative since the last collectFees() call, so 7d APY
+    // must use the fee delta over the last seven days, not the raw counter.
+    const currentFeeUsd = calcFeeUsd(p);
     const prev = prevEpochFees[lpKey];
-    if (prev && tvlUsd > 0) {
-      const feeUsd7d = calcFeeUsd(prev);
-      if (feeUsd7d > 0) {
-        const ratio = getStakedRatio(prev);
-        const totalFeeUsd7d = feeUsd7d / Math.max(ratio, 0.1);
+    let apyBase7d = null;
+    const prior7d = fees7dAgo?.[lpKey];
+    if (prior7d && tvlUsd > 0) {
+      const feeDelta7d = currentFeeUsd - calcFeeUsd(prior7d);
+      if (feeDelta7d > 0) {
+        const ratio = getStakedRatio(p);
+        const totalFeeUsd7d = feeDelta7d / Math.max(ratio, 0.1);
         apyBase7d = (((totalFeeUsd7d / 7) * 365) / tvlUsd) * 100;
       }
     }
@@ -509,7 +528,6 @@ const getGaugeApy = async ({
     let apyBase = null;
     let volumeUsd1d = null;
     if (fees24hAgo) {
-      const currentFeeUsd = calcFeeUsd(p);
       const prior = fees24hAgo[lpKey];
       const priorFeeUsd = prior ? calcFeeUsd(prior) : 0;
       const feeDelta = currentFeeUsd - priorFeeUsd;
@@ -522,7 +540,6 @@ const getGaugeApy = async ({
     } else if (prev && elapsedSeconds > 6 * 3600) {
       // <24h into epoch: extrapolate. Needs `prev` to subtract pre-distribute
       // residue from cumulative gauge fees; without it we'd overestimate APY.
-      const currentFeeUsd = calcFeeUsd(p);
       const prevFeeUsd = calcFeeUsd(prev);
       const epochFeeUsd =
         currentFeeUsd >= prevFeeUsd
