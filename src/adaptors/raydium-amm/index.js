@@ -1,7 +1,9 @@
 const utils = require('../utils');
 
 const API_URL =
-  'https://api-v3.raydium.io/pools/info/list?poolType=all&poolSortField=default&sortType=desc&pageSize=1000&page=1';
+  'https://api-v3.raydium.io/pools/info/list?poolType=all&poolSortField=liquidity&sortType=desc&pageSize=1000&page=';
+const MAX_PAGES = 200;
+const MIN_TVL_USD = 10_000;
 
 // raydium's tvl values a mint coins.llama.fi can't price at the pool's own
 // price, so a pool holding ~all of a fresh mint's supply against 40k USDC
@@ -25,8 +27,31 @@ const tvlUsd = (pool, prices) => {
   return Number.isFinite(tvl) ? Math.min(pool.tvl, tvl) : pool.tvl;
 };
 
+const fetchPools = async () => {
+  const pools = [];
+  const seen = new Set();
+
+  // pools are sorted by tvl desc, stop once a page drops below the tvl floor
+  for (let page = 1; page <= MAX_PAGES; page++) {
+    const rows = (await utils.getData(`${API_URL}${page}`)).data.data || [];
+    if (!rows.length) break;
+
+    for (const pool of rows) {
+      if (!(Number(pool.tvl) >= MIN_TVL_USD)) continue;
+      // the tvl ordering is live, a pool can show up on two pages
+      if (seen.has(pool.id)) continue;
+      seen.add(pool.id);
+      pools.push(pool);
+    }
+
+    if (!(Number(rows[rows.length - 1].tvl) >= MIN_TVL_USD)) break;
+  }
+
+  return pools;
+};
+
 const apy = async () => {
-  const data = (await utils.getData(API_URL)).data.data;
+  const data = await fetchPools();
   const mints = data.flatMap((p) => [p.mintA?.address, p.mintB?.address]);
   const prices = await utils.getPriceApiCoins(
     [...new Set(mints.filter(Boolean))].map((m) => `solana:${m}`)
