@@ -148,6 +148,7 @@ const TVL_MIN = 50000;
 const FALLBACK_PREFILTER_TVL = 5000;
 const SUSPECT_TVL_USD = 1e8;
 const MIN_VOLUME_TO_TVL_RATIO = 1e-5;
+const MAX_VOLUME_TO_TVL_RATIO = 1e4;
 const MAX_PRICE_DIVERGENCE = 2;
 
 const POOL_FIELDS = `
@@ -268,6 +269,10 @@ const hasInvalidTokenTvl = (pool) =>
 const hasSuspiciousTvlVolume = (pool) =>
   pool.tvlUsd > SUSPECT_TVL_USD &&
   Number(pool.volumeUsd1d || 0) / pool.tvlUsd < MIN_VOLUME_TO_TVL_RATIO;
+
+const hasImplausibleVolume = (pool) =>
+  pool.tvlUsd > 0 &&
+  Number(pool.volumeUsd1d || 0) / pool.tvlUsd > MAX_VOLUME_TO_TVL_RATIO;
 
 const poolIdOf = (poolKey) =>
   ethers.utils.keccak256(
@@ -1322,7 +1327,8 @@ const main = async (timestamp = null) => {
   return data
     .flat()
     .filter((p) => utils.keepFinite(p))
-    .filter((p) => !hasSuspiciousTvlVolume(p));
+    .filter((p) => !hasSuspiciousTvlVolume(p))
+    .filter((p) => !hasImplausibleVolume(p));
 };
 
 module.exports = {
