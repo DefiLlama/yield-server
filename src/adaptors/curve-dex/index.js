@@ -26,6 +26,7 @@ const sanitizeText = (value) =>
   typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, '').trim() : value;
 
 const THREE_CRV_ADDRESS = '0x6c3F90f043a72FA612cbac8115EE7e52BDe6E490';
+const am3CRV = '0xE7a24EF0C5e95Ffb0f6684b813A78F2a3AD7D171';
 
 const crv = {
   ethereum: '0xD533a949740bb3306d119CC777fa900bA034cd52',
@@ -362,6 +363,7 @@ const main = async () => {
 
   // create feeder closure to fill defillamaPooldata asynchroniously
   const defillamaPooldata = [];
+  const lowTvlPools = [];
   const feedLlama = async (poolData, blockchainId) => {
     const [
       addressToPool,
@@ -466,7 +468,6 @@ const main = async () => {
       // this leads to pool.usdTotal to be inflated, going to hardcode temporarly hardcode this
       // to 1usd
       // am3CRV
-      const am3CRV = '0xE7a24EF0C5e95Ffb0f6684b813A78F2a3AD7D171';
       const x = pool.coins.find((c) => c.address === am3CRV && c.usdPrice > 2);
 
       let tvlUsd;
@@ -524,6 +525,9 @@ const main = async () => {
       }
 
       defillamaPooldata.push(yieldPool);
+      if (tvlUsd < utils.MIN_TVL_USD) {
+        lowTvlPools.push({ yieldPool, coins: pool.coins, blockchainId });
+      }
     }
   };
 
@@ -549,6 +553,44 @@ const main = async () => {
     await Promise.all(responses);
   } catch (error) {
     console.error(error);
+  }
+
+  // Curve's API can return a badly underpriced coin usdPrice (e.g. POL and
+  // stMATIC ~32x too low on polygon), which drops a pool below the $1k DB floor
+  // and freezes its history. Re-check sub-$1k pools with DefiLlama's coin prices.
+  if (lowTvlPools.length) {
+    const priceKeys = new Set();
+    for (const { coins, blockchainId } of lowTvlPools) {
+      for (const coin of coins) {
+        const address = String(coin.address).toLowerCase();
+        if (address === '0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee') continue;
+        priceKeys.add(`${blockchainId}:${address}`);
+      }
+    }
+    const coinPrices = await utils
+      .getPriceApiCoins([...priceKeys])
+      .catch((error) => {
+        console.error('curve-dex: failed to price low-tvl pools', error?.message);
+        return {};
+      });
+    for (const { yieldPool, coins, blockchainId } of lowTvlPools) {
+      const verifiedTvl = coins.reduce((sum, coin) => {
+        const balance = Number(coin.poolBalance) / 10 ** Number(coin.decimals);
+        if (!Number.isFinite(balance)) return sum;
+        const key = `${blockchainId}:${String(coin.address).toLowerCase()}`;
+        const dlPrice = coinPrices[key]?.price;
+        const curvePrice =
+          String(coin.address).toLowerCase() === am3CRV.toLowerCase()
+            ? 1
+            : Number(coin.usdPrice);
+        const price =
+          Number.isFinite(dlPrice) && dlPrice > 0 ? dlPrice : curvePrice;
+        return sum + balance * (Number.isFinite(price) && price > 0 ? price : 0);
+      }, 0);
+      if (verifiedTvl > yieldPool.tvlUsd) {
+        yieldPool.tvlUsd = verifiedTvl;
+      }
+    }
   }
 
   // correct these pools reward Apy
