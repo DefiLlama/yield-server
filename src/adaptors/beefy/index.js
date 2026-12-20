@@ -13,6 +13,12 @@ const urlAddressbook = `${url}/tokens`;
 
 const urlVaultsStatus = `${url}/vaults`;
 
+// Beefy's /apy endpoint compounds vaultApr/clmApr with compoundingsPerYear
+// (up to 2190x a year), so dust vaults can return impossible APYs: 511,007% on
+// a $6.9k ZEC-BTCB vault on 2026-06-06 and 4.3e19% for LFI-WETH today.
+// Cap the published value at 10,000% so those spikes do not reach /yields.
+const MAX_BEEFY_APY = 10_000;
+
 const retiredStatuses = ['eol', 'paused'];
 
 const isRetiredVault = (vault) =>
@@ -163,7 +169,7 @@ const main = async () => {
         project: 'beefy',
         symbol: tokenSymbols.join('-'),
         tvlUsd: tvl,
-        apy: apy * 100,
+        apy: Math.min(apy * 100, MAX_BEEFY_APY),
         poolMeta,
         underlyingTokens,
         url: `https://app.beefy.com/vault/${vaultId}`,
