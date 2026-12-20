@@ -170,7 +170,37 @@ async function getPoolVolumes(timestamp = null) {
     return pools;
 }
 
-const getGaugeApy = async () => {
+const getBlockAtTimestamp = async (timestamp) => {
+    if (!timestamp) return null;
+    const [block] = await utils.getBlocksByTime([Number(timestamp)], CHAIN);
+    return block;
+};
+
+const getPricesByAddress = async (tokens, timestamp) => {
+    if (!timestamp) {
+        return (await utils.getPrices(tokens, CHAIN)).pricesByAddress;
+    }
+    const priceKeys = tokens
+        .map((token) => `${CHAIN}:${token}`)
+        .join(',')
+        .toLowerCase();
+    const { coins = {} } = await utils.getPriceApiData(
+        `/prices/historical/${Number(timestamp)}/${priceKeys}`
+    );
+    return Object.entries(coins).reduce(
+        (acc, [address, coin]) => ({
+            ...acc,
+            [address.split(':')[1].toLowerCase()]: coin.price,
+        }),
+        {}
+    );
+};
+
+const getGaugeApy = async (timestamp = null) => {
+    const block = await getBlockAtTimestamp(timestamp);
+    const blockQuery = block ? `, block: {number: ${block}}` : '';
+    const blockConfig = block ? { block } : {};
+
     // Get all CL pools from Algebra subgraph
     const { pools: subgraphPools } = await request(
         SUBGRAPH,
@@ -179,7 +209,7 @@ const getGaugeApy = async () => {
         pools(
           first: 1000
           orderBy: totalValueLockedUSD
-          orderDirection: desc
+          orderDirection: desc${blockQuery}
         ) {
           id
           fee
@@ -211,6 +241,7 @@ const getGaugeApy = async () => {
             })),
             abi: abiGaugeManager[0],
             chain: CHAIN,
+            ...blockConfig,
             permitFailure: true,
         })
     ).output.map((o) => o.output);
@@ -233,6 +264,7 @@ const getGaugeApy = async () => {
             calls: validGauges.map((g) => ({ target: g })),
             abi: abiGaugeCL[0],
             chain: CHAIN,
+            ...blockConfig,
             permitFailure: true,
         })
     ).output.map((o) => o.output);
@@ -249,6 +281,7 @@ const getGaugeApy = async () => {
             abi: 'erc20:balanceOf',
             calls: balanceCalls,
             chain: CHAIN,
+            ...blockConfig,
             permitFailure: true,
         })
     ).output;
@@ -263,18 +296,19 @@ const getGaugeApy = async () => {
         ),
     ];
 
-    const { pricesByAddress: prices } = await utils.getPrices(tokens, CHAIN);
+    const prices = await getPricesByAddress(tokens, timestamp);
 
     // fallback for BLACK price if not on defillama
     if (!prices[BLACK.toLowerCase()]) {
         try {
             const basicSubgraph = 'https://api.goldsky.com/api/public/project_cm8gyxv0x02qv01uphvy69ey6/subgraphs/blackhole-basic-pools-avalanche-c-chain-new-1/avax-basic/gn';
             const blackUsdcPool = '0x0d9fd6dd9b1ff55fb0a9bb0e5f1b6a2d65b741a3';
+            const pairBlock = block ? `, block: {number: ${block}}` : '';
             const { pair } = await request(
                 basicSubgraph,
                 gql`
                 {
-                    pair(id: "${blackUsdcPool}") {
+                    pair(id: "${blackUsdcPool}"${pairBlock}) {
                         token0 { id }
                         token1 { id }
                         token0Price
@@ -347,7 +381,7 @@ const getGaugeApy = async () => {
 };
 
 async function main(timestamp = null) {
-    const poolsApy = await getGaugeApy();
+    const poolsApy = await getGaugeApy(timestamp);
 
     let poolsVolumes = {};
     try {
@@ -370,8 +404,8 @@ async function main(timestamp = null) {
 }
 
 module.exports = {
-  protocolId: '6431',
-    timetravel: false,
+    protocolId: '6431',
+    timetravel: true,
     apy: main,
     url: 'https://blackhole.xyz/liquidity',
 };
