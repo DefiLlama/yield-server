@@ -69,6 +69,7 @@ const main = async (unixTimestamp) => {
       chain: chain,
       target: DexReservesResolvers[chain],
       abi: abis.find(item => item.name === 'getAllPoolsReserves'),
+      block: currentBlock,
     }))
 
     const dexes = rawPoolReserves.map((pool) => pool.pool);
