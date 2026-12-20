@@ -39,6 +39,7 @@ const query = gql`
       id
       reserve0
       reserve1
+      reserveUSD
       volumeUSD
       token0 {
         symbol
@@ -87,8 +88,9 @@ const fetchPairsPage = async (url, block, skip) => {
   return pairs;
 };
 
-// the subgraph orders pairs by trackedReserveETH, which follows USD TVL, so the
-// last pair of a page tells us where the page's value floor sits
+// the subgraph orders pairs by trackedReserveETH, which can differ from the
+// DefiLlama-priced TVL of a boundary pair when one side is unpriced; keep
+// paging while either valuation is above half the display floor
 const fetchCurrentPairs = async (url, chainString, block) => {
   const pairs = [];
   for (let page = 0; page < MAX_PAGES; page++) {
@@ -100,7 +102,12 @@ const fetchCurrentPairs = async (url, chainString, block) => {
 
     const lastRow = rows[rows.length - 1];
     const [{ totalValueLockedUSD }] = await utils.tvl([lastRow], chainString);
-    if (!(totalValueLockedUSD >= MIN_TVL_USD / 2)) break;
+    const lastReserveUsd = Number(lastRow.reserveUSD ?? 0);
+    if (
+      !(totalValueLockedUSD >= MIN_TVL_USD / 2) &&
+      !(lastReserveUsd >= MIN_TVL_USD / 2)
+    )
+      break;
   }
   return pairs;
 };
