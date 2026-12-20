@@ -47,10 +47,14 @@ const chains = {
   ),
 };
 
+const POOL_PAGE_SIZE = 1000;
+const MAX_EXTRA_POOL_PAGES = 2;
+
 const query = gql`
-  {
-    pools(first: 1000, orderBy: totalValueLockedUSD, orderDirection: desc block: {number: <PLACEHOLDER>}) {
+  query Pools($skip: Int!, $block: Int!) {
+    pools(first: ${POOL_PAGE_SIZE}, skip: $skip, orderBy: totalValueLockedUSD, orderDirection: desc, block: {number: $block}) {
       id
+      totalValueLockedUSD
       totalValueLockedToken0
       totalValueLockedToken1
       volumeUSD
@@ -73,15 +77,74 @@ const query = gql`
 `;
 
 const queryPrior = gql`
-  {
-    pools( first: 1000 orderBy: totalValueLockedUSD orderDirection:desc block: {number: <PLACEHOLDER>}) {
-      id 
-      volumeUSD 
+  query PoolsPrior($skip: Int!, $block: Int!) {
+    pools(first: ${POOL_PAGE_SIZE}, skip: $skip, orderBy: totalValueLockedUSD, orderDirection: desc, block: {number: $block}) {
+      id
+      volumeUSD
       volumeToken0
       volumeToken1
     }
   }
 `;
+
+const queryPoolVolumesById = gql`
+  query PoolVolumesById($ids: [ID!]!, $block: Int!) {
+    pools(first: 1000, where: { id_in: $ids }, block: { number: $block }) {
+      id
+      volumeUSD
+      volumeToken0
+      volumeToken1
+    }
+  }
+`;
+
+const fetchPoolsPage = async (url, query, block, skip) => {
+  const { pools } = await request(url, query, { block, skip });
+  return pools;
+};
+
+// The subgraph prices an untracked token at zero, while utils.tvl values a
+// one-sided pool from its priced side doubled. Fetch the next page(s) down to
+// half the 1000th pool's subgraph TVL so those pools are not dropped at the
+// page boundary.
+const fetchCurrentPools = async (url, query, block) => {
+  const firstPage = await fetchPoolsPage(url, query, block, 0);
+  if (firstPage.length < POOL_PAGE_SIZE) return firstPage;
+
+  const cutoff = Number(firstPage[firstPage.length - 1].totalValueLockedUSD);
+  const threshold = Math.max(cutoff / 2, utils.MIN_TVL_USD / 2);
+  if (cutoff < threshold) return firstPage;
+
+  const pools = [...firstPage];
+  let skip = POOL_PAGE_SIZE;
+  for (let page = 0; page < MAX_EXTRA_POOL_PAGES; page++) {
+    const nextPage = await fetchPoolsPage(url, query, block, skip);
+    pools.push(
+      ...nextPage.filter((p) => Number(p.totalValueLockedUSD) >= threshold)
+    );
+    if (
+      nextPage.length < POOL_PAGE_SIZE ||
+      Number(nextPage[nextPage.length - 1].totalValueLockedUSD) < threshold
+    ) {
+      break;
+    }
+    skip += POOL_PAGE_SIZE;
+  }
+  return pools;
+};
+
+const fetchPoolVolumesById = async (url, ids, block) => {
+  const pools = [];
+  for (let index = 0; index < ids.length; index += 200) {
+    const batch = ids.slice(index, index + 200);
+    const { pools: batchPools } = await request(url, queryPoolVolumesById, {
+      ids: batch,
+      block,
+    });
+    pools.push(...batchPools);
+  }
+  return pools;
+};
 
 const topLvl = async (
   chainString,
@@ -101,22 +164,17 @@ const topLvl = async (
     ]);
 
     // pull data
-    let queryC = query;
-    let queryPriorC = queryPrior;
     let [dataNow, dataPrior, dataPrior7d] = await Promise.all([
-      request(url, queryC.replace('<PLACEHOLDER>', block)),
-      request(url, queryPriorC.replace('<PLACEHOLDER>', blockPrior)),
+      fetchCurrentPools(url, query, block),
+      fetchPoolsPage(url, queryPrior, blockPrior, 0),
       // Base subgraphs prune to under 7 days of history at 0.2s blocks.
-      request(url, queryPriorC.replace('<PLACEHOLDER>', blockPrior7d)).catch(
-        (e) => {
-          console.error(`${chainString}: no 7d prior data, skipping apyBase7d: ${e.message}`);
-          return { pools: null };
-        }
-      ),
+      fetchPoolsPage(url, queryPrior, blockPrior7d, 0).catch((e) => {
+        console.error(
+          `${chainString}: no 7d prior data, skipping apyBase7d: ${e.message}`
+        );
+        return null;
+      }),
     ]);
-    dataNow = dataNow.pools;
-    dataPrior = dataPrior.pools;
-    dataPrior7d = dataPrior7d.pools;
 
     // uni v3 subgraph reserves values are wrong!
     // instead of relying on subgraph values, gonna pull reserve data from contracts
@@ -234,6 +292,29 @@ const topLvl = async (
     // calc apy (note: old way of using 24h fees * 365 / tvl. keeping this for now) and will store the
     // new apy calc as a separate field
     // note re arbitrum: their subgraph is outdated (no tick data -> no uni v3 style apy calc)
+    const priorIds = new Set(dataPrior.map((p) => p.id));
+    const missingPriorIds = dataNow
+      .map((p) => p.id)
+      .filter((id) => !priorIds.has(id));
+    const prior7dIds = dataPrior7d
+      ? new Set(dataPrior7d.map((p) => p.id))
+      : null;
+    const missingPrior7dIds = dataPrior7d
+      ? dataNow.map((p) => p.id).filter((id) => !prior7dIds.has(id))
+      : [];
+    const [extraPrior, extraPrior7d] = await Promise.all([
+      missingPriorIds.length
+        ? fetchPoolVolumesById(url, missingPriorIds, blockPrior)
+        : [],
+      dataPrior7d && missingPrior7dIds.length
+        ? fetchPoolVolumesById(url, missingPrior7dIds, blockPrior7d)
+        : [],
+    ]);
+    if (extraPrior.length) dataPrior = dataPrior.concat(extraPrior);
+    if (dataPrior7d && extraPrior7d.length) {
+      dataPrior7d = dataPrior7d.concat(extraPrior7d);
+    }
+
     dataNow = dataNow.map((el) =>
       utils.apy(el, dataPrior, dataPrior7d || [], version)
     );
@@ -362,6 +443,7 @@ const main = async (timestamp = null) => {
           ![
             '0x0c6d9d0f82ed2e0b86c4d3e9a9febf95415d1b76',
             '0xc809d13e9ea08f296d3b32d4c69d46ff90f73fd8',
+            '0x5a59e4e647a3acc42b01715f3a1d271c1f7e7aeb',
           ].includes(p.pool)
       )
       .filter((p) => !(p.tvlUsd > 1e7 && p.volumeUsd1d < 10)),
