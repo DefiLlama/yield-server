@@ -3,6 +3,9 @@ const utils = require('../utils');
 // pool-list.json stopped updating on 2026-05-30; pool-list-new.json is the live list
 const POOL_LIST_URL = 'https://assets.hyperion.xyz/files/pool-list-new.json';
 
+// Hyperion takes 20% of swap fees as protocol fee; LPs receive the remaining 80%
+const LP_FEE_SHARE = 0.8;
+
 function aprToApy(apr) {
   if (apr === undefined || apr === null) {
     return 0;
@@ -47,7 +50,6 @@ async function apy() {
   const result = [];
   for (const pool of publicPools) {
     const poolId = pool.pool.poolId;
-    const feeAPR = pool.feeAPR;
     const farmAPR = pool.farmAPR;
     const tokenA = pool.pool.token1;
     const tokenB = pool.pool.token2;
@@ -61,14 +63,23 @@ async function apy() {
     if (tvlA === undefined || tvlB === undefined) {
       continue;
     }
+    const tvlUsd = tvlA + tvlB;
+    const feesUsd = Number(pool.feesUSD);
+    // Hyperion's feeAPR divides fees by active-position value (in-range liquidity),
+    // not pool TVL, so a price move that empties the active bin inflates it to
+    // impossible APYs. Annualise the LP share of 24h fees over the pool's TVL instead.
+    const apyBase =
+      tvlUsd > 0 && Number.isFinite(feesUsd)
+        ? ((feesUsd * LP_FEE_SHARE * 365) / tvlUsd) * 100
+        : 0;
 
     result.push({
       pool: `${poolId}-aptos`,
       chain: utils.formatChain('aptos'),
       project: 'hyperion',
       symbol: `${symbolA}-${symbolB}`,
-      tvlUsd: tvlA + tvlB,
-      apyBase: aprToApy(feeAPR),
+      tvlUsd,
+      apyBase,
       apyReward: aprToApy(farmAPR),
       rewardTokens: pool.pool.farm.map((item) => item.rewardFa),
       underlyingTokens: [tokenA, tokenB],
