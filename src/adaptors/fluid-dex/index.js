@@ -124,6 +124,8 @@ const main = async (unixTimestamp) => {
         lpFeeShare: (config ? 1 - Number(config.revenueCut) / 100 : 1) * colSwapShare,
         reserve0: Number(reserves.token0RealReserves),
         reserve1: Number(reserves.token1RealReserves),
+        // oracle price of token0 in token1 (1e27 on chain, decimal-normalised)
+        centerPrice: pexNow[index] ? Number(pexNow[index].centerPrice) / 1e27 : 0,
         apr1d: [supplyApr(pexNow[index], pex1d[index], 0, 1), supplyApr(pexNow[index], pex1d[index], 1, 1)],
         apr7d: [supplyApr(pexNow[index], pex7d[index], 0, 7), supplyApr(pexNow[index], pex7d[index], 1, 7)],
 
@@ -142,8 +144,22 @@ const main = async (unixTimestamp) => {
     }
 
     for (const [address, dexPool] of Object.entries(allDexPools)) {
-      const token0Price = allTokens[dexPool.token0.address].price ? allTokens[dexPool.token0.address].price : 0;
-      const token1Price = allTokens[dexPool.token1.address].price ? allTokens[dexPool.token1.address].price : 0;
+      let token0Price = allTokens[dexPool.token0.address].price;
+      let token1Price = allTokens[dexPool.token1.address].price;
+      if (!Number.isFinite(token0Price) || token0Price <= 0) token0Price = undefined;
+      if (!Number.isFinite(token1Price) || token1Price <= 0) token1Price = undefined;
+
+      // Fall back to the pool's oracle center price when coins has no price for one side.
+      if (!token0Price && token1Price && dexPool.centerPrice > 0) token0Price = dexPool.centerPrice * token1Price;
+      if (!token1Price && token0Price && dexPool.centerPrice > 0) token1Price = token0Price / dexPool.centerPrice;
+
+      if (!token0Price || !token1Price) {
+        console.log(`fluid-dex: skipping ${chain} ${dexPool.token0.symbol}-${dexPool.token1.symbol} (${address}), missing token price`);
+        continue;
+      }
+
+      dexPool.price0 = token0Price;
+      dexPool.price1 = token1Price;
       const token0Reserve = dexPool.reserve0 * token0Price / 10**dexPool.token0.decimals;
       const token1Reserve = dexPool.reserve1 * token1Price / 10**dexPool.token1.decimals;
 
@@ -182,11 +198,9 @@ const main = async (unixTimestamp) => {
       let volumeUsd = 0;
       const dexPool = allDexPools[log.address];
       if (log.args.swap0to1) {
-        const tokenPrice = allTokens[dexPool.token0.address].price ? allTokens[dexPool.token0.address].price : 0;
-        volumeUsd = Number(log.args.amountIn) * tokenPrice / 10**dexPool.token0.decimals;
+        volumeUsd = Number(log.args.amountIn) * (dexPool.price0 || 0) / 10**dexPool.token0.decimals;
       } else {
-        const tokenPrice = allTokens[dexPool.token1.address].price ? allTokens[dexPool.token1.address].price : 0;
-        volumeUsd = Number(log.args.amountIn) * tokenPrice / 10**dexPool.token1.decimals;
+        volumeUsd = Number(log.args.amountIn) * (dexPool.price1 || 0) / 10**dexPool.token1.decimals;
       }
 
       if (log.blockNumber >= last1DaysBlock) {
