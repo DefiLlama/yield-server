@@ -4,6 +4,17 @@ const { addMerklRewardApy } = require('../merkl/merkl-additional-reward');
 
 const api = (chainId) =>
   `https://api.spectra.finance/v1/${chains[chainId].slug}/pools?source=defillama`;
+
+// Spectra's lpApy/ptApy include the underlying IBT's variable APR, which can
+// compound into impossible yields on /yields (the Avalanche mevUSDC PT hit
+// 43,604%-113,626% on 2026-09-24..2026-09-30). Cap the published APY at 10,000%.
+const MAX_SPECTRA_APY = 10_000;
+const capApy = (value) => {
+  if (value === null || value === undefined) return value;
+  const number = Number(value);
+  if (!Number.isFinite(number)) return value;
+  return Math.min(number, MAX_SPECTRA_APY);
+};
 const chains = {
   1: {
     name: 'ethereum',
@@ -107,8 +118,8 @@ const lpApy = (p) => {
     project: 'spectra-v2',
     symbol: `${p.pt.ibt.symbol}`,
     tvlUsd: p.liquidity?.usd,
-    apyBase: p.lpApy.total - spectra,
-    apyReward: spectra,
+    apyBase: capApy(p.lpApy.total - spectra),
+    apyReward: capApy(spectra),
     rewardTokens: spectra > 0 ? [chain.SPECTRA] : [],
     underlyingTokens: [p.pt.address, p.pt.ibt.address],
     poolMeta: `For LP on ${p.pt.ibt.protocol} | Maturity ${formatMaturity(
@@ -126,7 +137,7 @@ const fixedRateApy = (p) => {
     project: 'spectra-v2',
     symbol: `${p.pt.ibt.symbol}`,
     tvlUsd: p.liquidity?.usd,
-    apyBase: p.ptApy,
+    apyBase: capApy(p.ptApy),
     underlyingTokens: [p.pt.underlying.address],
     poolMeta: `For PT on ${p.pt.ibt.protocol}  | Maturity ${formatMaturity(
       p.pt.maturity
@@ -170,4 +181,5 @@ module.exports = {
   protocolId: '4725',
   timetravel: false,
   apy,
+  capApy,
 };
