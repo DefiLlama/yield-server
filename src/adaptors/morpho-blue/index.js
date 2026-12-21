@@ -103,6 +103,16 @@ const ALLOWED_ADAPTER_TYPES = [
   'morpho_market_v1_v2',
 ];
 
+// The REST API serves no warnings. These listed vaults carry Morpho's
+// deposit_disabled warning (checked 2026-12-21): holders still earn the
+// reported APY, but new deposits are closed.
+const DEPOSIT_DISABLED = new Set([
+  '0x4ff4186188f8406917293a9e01a1ca16d3cf9e59', // ethereum, Vault V1
+  '0xbeeff033f34c046626b8d0a041844c5d1a5409dd', // robinhood, Vault V2
+]);
+const isDepositDisabled = (address) =>
+  DEPOSIT_DISABLED.has(address.toLowerCase());
+
 const MIN_MERKL_WHITELIST_ELIGIBLE_TVL_USD = 100_000;
 
 const keepMorphoMerklOpportunity = (opportunity) => {
@@ -135,6 +145,7 @@ const buildVaultV2Pools = (earnV2, chain) =>
         tvlUsd: vault.totalAssetsUsd || 0,
         underlyingTokens: [vault.asset.address],
         url: `https://app.morpho.org/${getChainSlug(chain)}/vault/${vault.address}`,
+        frozen: isDepositDisabled(vault.address),
       };
     })
     .filter(Boolean);
@@ -189,6 +200,7 @@ const apy = async () => {
           pricePerShare,
           underlyingTokens: [vault.asset.address],
           url: `https://app.morpho.org/${getChainSlug(chain)}/vault/${vault.address}`,
+          frozen: isDepositDisabled(vault.address),
         };
       })
       .filter(Boolean);

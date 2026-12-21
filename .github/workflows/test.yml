@@ -47,12 +47,7 @@ jobs:
           for i in $(echo $RUN_FILES | tr  -d '"[]' | tr "," "\n")
           do
             {
-              if [ "$i" = "morpho-blue" ]; then
-                # Fork PRs cannot use the private key needed by the full-chain live test.
-                npm test -- --config '{}' --runInBand src/adaptors/morpho-blue/rest.test.js 2>&1 | tee output.txt
-              else
-                npm run test --adapter=${i} 2>&1 | tee output.txt
-              fi
+              npm run test --adapter=${i} 2>&1 | tee output.txt
               node ${{ github.workspace }}/.github/workflows/commentResult.js ${{ github.workspace }}/output.txt ${{ github.workspace }}/pr-comments ${i}
               if grep -qE "PASS\s+.*test\.js" output.txt; then
                 exit 0;
