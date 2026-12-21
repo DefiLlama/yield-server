@@ -572,6 +572,8 @@ const excludedProtocols = [
   { id: '7252', slug: 'ea-finance' },
   { id: '3853', slug: 'chainflip-amm' },
   { id: '5726', slug: 'affluent' },
+  { id: '5742', slug: 'bex' },
+  { id: '7065', slug: 'sherpa' },
 ];
 
 const excludeAdaptors = excludedProtocols.map((protocol) => protocol.slug);
