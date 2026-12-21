@@ -13,6 +13,7 @@
 
 const axios = require('axios');
 const utils = require('../utils');
+const { withCacheBust } = require('../../utils/llamaApi');
 
 const API_BASE = 'https://dorkfi-api.nautilus.sh';
 const NETWORK = { algorand: 'algorand-mainnet', voi: 'voi-mainnet' };
@@ -146,8 +147,11 @@ async function fetchMarketData(chain) {
 async function fetchLlamaPrices() {
   const coins = Object.values(LLAMA_PRICED_MARKETS).map((m) => m.coin);
   try {
-    const data = await utils.getPriceApiData(
-      `/prices/current/${coins.join(',')}`
+    const { data } = await axios.get(
+      utils.getPriceApiUrl(
+        withCacheBust(`/prices/current/${coins.join(',')}`)
+      ),
+      { timeout: REQUEST_TIMEOUT_MS }
     );
     return data.coins || {};
   } catch (error) {
