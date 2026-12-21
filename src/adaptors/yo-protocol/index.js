@@ -5,9 +5,9 @@ const PROJECT_NAME = 'yo-protocol';
 const API_URL = 'https://api-v2.yo.xyz/v1/vaults';
 
 const CHAIN_NAMES = {
-  1: 'Ethereum',
-  8453: 'Base',
-  42161: 'Arbitrum',
+  1: 'ethereum',
+  8453: 'base',
+  42161: 'arbitrum',
 };
 
 const getEvmPools = async () => {
