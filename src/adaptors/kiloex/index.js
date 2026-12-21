@@ -26,6 +26,46 @@ const GET_HToken_IDS_ABI = 'function getHTokenIds() view returns (uint256[])';
 const HTOKEN_CONFIG_ABI =
   'function hTokenConfigs(uint256) view returns (address originToken, address hToken, uint256 ltv, uint256 liquidationThreshold, uint256 tokenPrecision)';
 const SHARE_PRICE_ABI = 'uint:shareToAssetsPrice';
+const SHARE_PRICE_UPDATED_ABI =
+  'event ShareToAssetsPriceUpdated(uint256 price)';
+// Public RPCs prune old state, so a 30-day-old eth_call can fail; walk the price-update logs back
+// in 100k-block windows instead (the event is emitted every time shareToAssetsPrice changes).
+const SHARE_PRICE_LOOKBACK_BLOCKS = 100_000;
+const SHARE_PRICE_LOOKBACK_QUERIES = 20;
+
+async function getPriorSharePrice(chain, shareVault, blockPrior) {
+  try {
+    const res = await sdk.api.abi.call({
+      chain,
+      target: shareVault,
+      abi: SHARE_PRICE_ABI,
+      block: blockPrior,
+    });
+    const price = Number(res.output);
+    if (price > 0) return price;
+  } catch (e) {
+    // pruned state: fall back to the last ShareToAssetsPriceUpdated event at or before blockPrior
+  }
+
+  let toBlock = blockPrior;
+  for (let i = 0; i < SHARE_PRICE_LOOKBACK_QUERIES && toBlock > 0; i++) {
+    const fromBlock = Math.max(0, toBlock - SHARE_PRICE_LOOKBACK_BLOCKS + 1);
+    const logs = await sdk.getEventLogs({
+      chain,
+      target: shareVault,
+      eventAbi: SHARE_PRICE_UPDATED_ABI,
+      fromBlock,
+      toBlock,
+    });
+    for (let j = logs.length - 1; j >= 0; j--) {
+      const price = Number(logs[j].args?.price);
+      if (price > 0) return price;
+    }
+    toBlock = fromBlock - 1;
+  }
+
+  throw new Error('no share price update at or before the APY window');
+}
 
 // 30-day realized return of the kUSDT/kUSDC share vault, annualized the way KiloEx reports vault APY.
 // yield-server-v2 drops rows with a negative apyBase unless the protocol is allowlisted, so floor at 0.
@@ -36,18 +76,12 @@ async function getVaultApy(chain, shareVault, timestamp) {
   );
   if (!blockPrior) throw new Error('no block for the APY window');
 
-  const [priceNowRes, pricePriorRes] = await Promise.all([
+  const [priceNowRes, pricePrior] = await Promise.all([
     sdk.api.abi.call({ chain, target: shareVault, abi: SHARE_PRICE_ABI }),
-    sdk.api.abi.call({
-      chain,
-      target: shareVault,
-      abi: SHARE_PRICE_ABI,
-      block: blockPrior,
-    }),
+    getPriorSharePrice(chain, shareVault, blockPrior),
   ]);
 
   const priceNow = Number(priceNowRes.output);
-  const pricePrior = Number(pricePriorRes.output);
   if (!(priceNow > 0) || !(pricePrior > 0)) {
     throw new Error('invalid share price');
   }
