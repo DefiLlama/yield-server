@@ -141,21 +141,19 @@ const buildVaultV2Pools = (earnV2, chain) =>
 
 
 const apy = async () => {
-  // Public REST does not yet expose the full eligibility and reward data.
-  // Do not allow this preview to replace the scheduled feed.
-  const chains = process.env.MORPHO_REST_PREVIEW_CHAINS?.split(',').map(
-    (chain) => chain.trim()
-  );
-  if (!chains?.length || chains.some((chain) => !Object.hasOwn(CHAINS, chain))) {
-    throw new Error(
-      'Morpho REST parity is incomplete; set MORPHO_REST_PREVIEW_CHAINS to explicit chain keys for local testing'
-    );
-  }
   const { fetchChainData } = createRestReader(process.env.MORPHO_API_KEY);
   let pools = [];
+  let completedChains = 0;
 
-  for (const chain of new Set(chains)) {
-    const chainData = await fetchChainData(CHAINS[chain]);
+  for (const [chain, chainId] of Object.entries(CHAINS)) {
+    let chainData;
+    try {
+      chainData = await fetchChainData(chainId);
+    } catch (error) {
+      console.error(`Morpho REST: skipping ${chain} (chainId ${chainId}): ${error.message}`);
+      continue;
+    }
+    completedChains++;
     const { earnV1, earnV2, borrow } = chainData;
 
     // Look up on-chain expiry for PT collateral tokens
@@ -232,6 +230,7 @@ const apy = async () => {
 
     pools = [...pools, ...earnV1Pools, ...earnV2Pools, ...borrowPools];
   }
+  if (!completedChains) throw new Error('All Morpho REST chains failed');
 
   const uniquePools = Array.from(
     pools

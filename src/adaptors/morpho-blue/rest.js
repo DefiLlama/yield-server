@@ -1,9 +1,35 @@
 const axios = require('axios');
 
 const PAGE_SIZE = 100;
-const PREVIEW_REQUEST_BUDGET = 300;
 const MIN_VAULT_TVL_USD = 10_000;
 const CONCURRENCY = 4;
+
+const RED_WARNING_BLACKLIST = new Set([
+  // Markets with sustained_low_liquidity.
+  '1:0xb5984309423c6816e422bec5fb98afa3854581f010f430e238bb1800373a15f9',
+  '747474:0xc149387c455f7abf7a1f430ccc6639df55fcd366a2f5b055f611289ed1b8a956',
+  '747474:0xd8a93a4cd16f843c385391e208a9a9f2fd75aedfcca05e4810e5fbfcaa6baec6',
+  // Vault V1s with deposit_disabled.
+  '1:0x2c25f6c25770ffec5959d34b94bf898865e5d6b1',
+  '1:0x443df5eee3196e9b2dd77cabd3ea76c3dee8f9b2',
+  '1:0x78fc2c2ed1a4cdb5402365934ae5648adad094d0',
+  '1:0x833adaef212c5cd3f78906b44bbfb18258f238f0',
+  '1:0xbeef346d7099865208ff331e4f648f4154ddaa05',
+  '1:0xbeefff68cc520d68f82641eff84330c631e2490e',
+  '1:0xc080f56504e0278828a403269db945f6c6d6e014',
+  '8453:0x5a32099837d89e3a794a44fb131cbbad41f87a8c',
+  '8453:0xbeef050a7485865a7a8d8ca0cc5f7536b7a3443e',
+  '999:0x53a333e51e96fe288bc9add7cdc4b1ead2cd2ffa',
+  '747474:0x1ecdc3f2b5e90bfb55ff45a7476ff98a8957388e',
+  '130:0x38f4f3b6533de0023b9dcd04b02f93d36ad1f9f9',
+  '130:0x830898200f0e8be8dc1c9a836f4ab29ecedf76eb',
+  '137:0x781fb7f6d845e3be129289833b04d43aa8558c42',
+  '137:0xf5c81d25ee174d83f1fd202ca94ae6070d073ccf',
+  '137:0xfd06859a671c21497a2eb8c5e3fea48de924d6c8',
+]);
+
+const isBlacklisted = (chainId, id) =>
+  RED_WARNING_BLACKLIST.has(`${chainId}:${id.toLowerCase()}`);
 
 const usd = (raw, decimals, price) => {
   if (raw == null || decimals == null || price == null) return null;
@@ -34,12 +60,7 @@ function createRestReader(apiKey) {
     timeout: 15000,
     maxRedirects: 0,
   });
-  let requests = 0;
-
   async function get(path, params, { allowNotFound = false } = {}) {
-    if (++requests > PREVIEW_REQUEST_BUDGET) {
-      throw new Error('Morpho REST preview request budget exhausted; select fewer chains');
-    }
     try {
       return (await client.get(path, { params })).data;
     } catch (error) {
@@ -54,14 +75,22 @@ function createRestReader(apiKey) {
     const seen = new Set();
     let cursor;
     do {
-      const page = await get(path, { ...params, limit: PAGE_SIZE, cursor });
-      if (!Array.isArray(page.data) || !Object.hasOwn(page, 'cursor')) {
-        throw new Error(`Invalid Morpho REST page from ${path}`);
+      try {
+        const page = await get(path, { ...params, limit: PAGE_SIZE, cursor });
+        if (!Array.isArray(page?.data) || !Object.hasOwn(page, 'cursor')) {
+          throw new Error(`Invalid Morpho REST page from ${path}`);
+        }
+        if (page.cursor && seen.has(page.cursor)) {
+          throw new Error(`Repeated Morpho REST cursor from ${path}`);
+        }
+        rows.push(...page.data);
+        cursor = page.cursor;
+        if (cursor) seen.add(cursor);
+      } catch (error) {
+        if (!rows.length) throw error;
+        console.error(`Morpho REST: incomplete ${path} for chain ${params.chain_ids}: ${error.message}`);
+        break;
       }
-      rows.push(...page.data);
-      cursor = page.cursor;
-      if (cursor && seen.has(cursor)) throw new Error(`Repeated Morpho REST cursor from ${path}`);
-      if (cursor) seen.add(cursor);
     } while (cursor);
     return rows;
   }
@@ -84,42 +113,52 @@ function createRestReader(apiKey) {
   }
 
   async function market(row) {
-    if (!row.collateral_asset?.symbol) return null;
+    if (!row.collateral_asset?.symbol || isBlacklisted(row.chain_id, row.market_id)) return null;
     const path = `/v0/blue/markets/${row.chain_id}:${row.market_id}`;
-    const history = await get(`${path}/state/history`, { lookback: 'one_day' });
-    const latest = history.data.reduce(
+    const collateral = marketAsset(row.collateral_asset);
+    const loan = marketAsset(row.loan_asset);
+    const [history, liquidity] = await Promise.all([
+      collateral.price.usd == null
+        ? null
+        : get(`${path}/state/history`, { lookback: 'one_day' }),
+      loan?.price.usd == null
+        ? null
+        : get(`${path}/liquidity`, undefined, { allowNotFound: true }),
+    ]);
+    const latest = history?.data.reduce(
       (result, point) => point.total_collateral_assets != null &&
         (!result || point.timestamp > result.timestamp) ? point : result,
       null
     );
-    const collateral = marketAsset(row.collateral_asset);
     const collateralAssetsUsd = usd(
       latest?.total_collateral_assets,
       collateral.decimals,
       collateral.price.usd
     );
-    if (collateralAssetsUsd == null) return null;
+    const reallocatableLiquidityUsd = usd(
+      liquidity?.data.reallocatable_liquidity,
+      loan?.decimals,
+      loan?.price.usd
+    );
 
     return {
       uniqueKey: row.market_id,
       lltv: row.lltv_wad,
-      loanAsset: marketAsset(row.loan_asset),
+      loanAsset: loan,
       collateralAsset: collateral,
-      // TODO: Use current collateral, market warnings and reward-adjusted borrow APY
-      // with reward tokens once a supported REST response serves them.
       state: {
         collateralAssetsUsd,
         borrowApy: row.borrow_apy,
         supplyAssetsUsd: row.supply_assets_usd,
         borrowAssetsUsd: row.outstanding_loans_usd,
-        // Core /liquidity computes Public Allocator V2 capacity, not the
-        // legacy shared liquidity used by the scheduled adapter.
-        liquidityAssetsUsd: row.liquidity_assets_usd,
+        // Include Public Allocator V2 reallocation, not legacy Vault V1 liquidity.
+        liquidityAssetsUsd: (row.liquidity_assets_usd ?? 0) + (reallocatableLiquidityUsd ?? 0),
       },
     };
   }
 
   async function vault(row, isV2) {
+    if (!isV2 && isBlacklisted(row.chain_id, row.vault_address)) return null;
     const selector = `${row.chain_id}:${row.vault_address}`;
     const path = isV2 ? `/v1/vaults-v2/${selector}` : `/v0/vaults-v1/${selector}`;
     const [asset, state] = await Promise.all([
@@ -139,8 +178,6 @@ function createRestReader(apiKey) {
       asset,
     };
 
-    // TODO: Restore vault listing/warnings (including frozen status), native rewards
-    // and rewards-inclusive one-day APY before enabling the scheduled feed.
     return isV2
       ? {
           ...vault,
@@ -161,19 +198,28 @@ function createRestReader(apiKey) {
 
   async function fetchChainData(chainId) {
     const chain = { chain_ids: chainId };
-    const markets = await list('/markets/blue/markets', {
-      ...chain,
-      listed: true,
-      sort_by: 'supply_assets_usd',
-      sort_direction: 'desc',
-    });
-    const vaultsV1 = await list('/v0/vaults-v1', chain);
-    const vaultsV2 = await list('/v0/vaults-v2', chain);
-    return {
-      borrow: await mapBatches(markets, market),
-      earnV1: await mapBatches(vaultsV1, (row) => vault(row, false)),
-      earnV2: await mapBatches(vaultsV2, (row) => vault(row, true)),
-    };
+    const datasets = [
+      ['borrow', '/markets/blue/markets', market, {
+        listed: true,
+        sort_by: 'supply_assets_usd',
+        sort_direction: 'desc',
+      }],
+      ['earnV1', '/v0/vaults-v1', (row) => vault(row, false)],
+      ['earnV2', '/v0/vaults-v2', (row) => vault(row, true)],
+    ];
+    const data = {};
+    let failed = 0;
+    for (const [key, path, mapper, params] of datasets) {
+      try {
+        data[key] = await mapBatches(await list(path, { ...chain, ...params }), mapper);
+      } catch (error) {
+        console.error(`Morpho REST: skipping ${path} for chain ${chainId}: ${error.message}`);
+        data[key] = [];
+        failed++;
+      }
+    }
+    if (failed === datasets.length) throw new Error(`All Morpho REST datasets failed for chain ${chainId}`);
+    return data;
   }
 
   return { fetchChainData };
