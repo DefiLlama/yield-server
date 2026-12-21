@@ -34,6 +34,9 @@ const getMarketMaxBorrowWeiAbi = {
   stateMutability: 'view',
 };
 
+const nonNegativeTvl = (supplyUsd, borrowUsd) =>
+  Math.max(supplyUsd - borrowUsd, 0);
+
 async function getDTokensByMarketId(chain, marketTokens, timestamp, deployments) {
   const dTokenAddresses = Object.entries(await deployments)
     .filter(([name]) => name.endsWith('4626Token'))
@@ -298,7 +301,7 @@ async function apy(timestamp) {
               chain: chain.charAt(0).toUpperCase() + chain.slice(1),
               project: 'dolomite',
               token: dTokens[i] || null,
-              tvlUsd: supplyUsds[i] - borrowUsds[i],
+              tvlUsd: nonNegativeTvl(supplyUsds[i], borrowUsds[i]),
               apyBase: supplyInterestRateApys[i],
               ...(Number(indices[i].supply) / 1e18 > 0 && { pricePerShare: Number(indices[i].supply) / 1e18 }),
               underlyingTokens: [tokens[i]],
@@ -327,4 +330,5 @@ module.exports = {
   timetravel: true,
   apy,
   url: 'https://app.dolomite.io/stats',
+  nonNegativeTvl,
 };
