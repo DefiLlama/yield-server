@@ -91,6 +91,7 @@ functions:
       MONAD_RPC: ${file(./env.js):MONAD_RPC}
       PROJECT_0_API_KEY: ${env:PROJECT_0_API_KEY}
       SANCTUM_API_KEY: ${env:SANCTUM_API_KEY}
+      MORPHO_API_KEY: ${env:MORPHO_API_KEY, ''}
 
   # --- data enrichment
   triggerEnrichment:
