@@ -467,12 +467,33 @@ function calculatePresentValue(index, principalValue) {
   return (principalValue * index) / MASTER_CONSTANTS.FACTOR_SCALE;
 }
 
+function calculateApy(interest) {
+  const apy = (1 + (Number(interest) / 1e12) * 86400) ** 365 - 1;
+  return Number.isFinite(apy) ? apy * 100 : undefined;
+}
+
+// Same variable as the kton and hipo adaptors: without a key Toncenter allows
+// one request per second.
+const apiKey = process.env.TONCENTER_API_KEY;
+const TONCENTER_ENDPOINT = 'https://toncenter.com/api/v2/jsonRPC';
+let toncenterQueue = Promise.resolve();
+
+function getContractState(client, address) {
+  if (apiKey) return client.getContractState(address);
+  const call = toncenterQueue.then(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    return client.getContractState(address);
+  });
+  toncenterQueue = call.catch(() => {});
+  return call;
+}
+
 async function getContractStateWithRetry(client, address, maxRetries = 3, initialDelay = 500) {
   let attempts = 0;
 
   while (attempts < maxRetries) {
     try {
-      return await client.getContractState(address);
+      return await getContractState(client, address);
     } catch (err) {
       if (err.message?.includes('429') || err.code === 429) {
         attempts++;
@@ -497,45 +518,34 @@ const getApy = async () => {
   if (!prices) throw new Error('EVAA oracle prices unavailable');
   let distributions = await getDistributions();
   const client = new TonClient({
-    endpoint: 'https://toncenter.com/api/v2/jsonRPC',
+    endpoint: TONCENTER_ENDPOINT,
+    apiKey,
   });
 
-    const poolData = await Promise.all([
-      getPoolData(
-        'EQC8rUZqR_pWV1BylWUlPNBzyiTYVoBEmQkMIQDZXICfnuRr',
-        assetsMAIN,
-        'Main',
-        prices,
-        distributions,
-        client
-      ),
-      getPoolData(
-        'EQBIlZX2URWkXCSg3QF2MJZU-wC5XkBoLww-hdWk2G37Jc6N',
-        assetsLP,
-        'LP',
-        prices,
-        distributions,
-        client
-      ),
-      getPoolData(
-        'EQANURVS3fhBO9bivig34iyJQi97FhMbpivo1aUEAS2GYSu-',
-        assetsALTS,
-        'Alts',
-        prices,
-        distributions,
-        client
-      ),
-      getPoolData(
-        'EQCdIdXf1kA_2Hd9mbGzSFDEPA-Px-et8qTWHEXgRGo0K3zd',
-        assetsSTABLE,
-        'Stable',
-        prices,
-        distributions,
-        client
-      ),
-    ]);
+  const poolRequests = [
+    ['EQC8rUZqR_pWV1BylWUlPNBzyiTYVoBEmQkMIQDZXICfnuRr', assetsMAIN, 'Main'],
+    ['EQBIlZX2URWkXCSg3QF2MJZU-wC5XkBoLww-hdWk2G37Jc6N', assetsLP, 'LP'],
+    ['EQANURVS3fhBO9bivig34iyJQi97FhMbpivo1aUEAS2GYSu-', assetsALTS, 'Alts'],
+    ['EQCdIdXf1kA_2Hd9mbGzSFDEPA-Px-et8qTWHEXgRGo0K3zd', assetsSTABLE, 'Stable'],
+  ];
+  const results = await Promise.allSettled(
+    poolRequests.map(([masterAddress, assets, poolName]) =>
+      getPoolData(masterAddress, assets, poolName, prices, distributions, client)
+    )
+  );
+  results.forEach((result, i) => {
+    if (result.status === 'rejected')
+      console.error(`EVAA pool ${poolRequests[i][2]} failed:`, result.reason);
+  });
+  if (results.every((result) => result.status === 'rejected'))
+    throw new Error(
+      `All EVAA pools failed: ${results.map((result) => result.reason?.message).join('; ')}`
+    );
 
-    return poolData.flat().filter((pool) => pool !== undefined);
+  return results
+    .filter((result) => result.status === 'fulfilled')
+    .flatMap((result) => result.value)
+    .filter((pool) => pool !== undefined && utils.keepFinite(pool));
 };
 
 async function getPoolData(
@@ -546,26 +556,18 @@ async function getPoolData(
   distributions,
   client
 ) {
-    let data;
-    try {
-        const result = await getContractStateWithRetry(
-            client,
-            Address.parse(masterAddress),
-            5, // maxRetries
-            500 // initialDelay in ms
-        );
-        if (!result?.data) {
-            throw new Error('Master data not found');
-        }
-
-        data = parseMasterData(result.data.toString('base64'), assets);
-        if (data.masterConfig.ifActive === 0) {
-            return [];
-        }
-    } catch (error) {
-        console.error('getPoolData error:', error);
-        return [];
+    const result = await getContractStateWithRetry(
+        client,
+        Address.parse(masterAddress),
+        5, // maxRetries
+        500 // initialDelay in ms
+    );
+    if (!result?.data) {
+        throw new Error('Master data not found');
     }
+
+    const data = parseMasterData(result.data.toString('base64'), assets);
+    const isPaused = data.masterConfig.ifActive === 0;
 
     const rewardApys = calculateRewardApy(distributions, poolName, data, prices);
 
@@ -615,16 +617,16 @@ async function getPoolData(
             )
             : assetLiquidityNum;
         const availableBorrowUsd = (availableBorrowNum * price) / scaleFactor;
-        const borrowable = assetConfig.borrowCap < 0n || assetConfig.borrowCap > assetData.totalBorrow;
+        const borrowable = !isPaused && (assetConfig.borrowCap < 0n || assetConfig.borrowCap > assetData.totalBorrow);
 
         console.log(poolName, tokenSymbol, 'totalSupplyInUsd', totalSupplyUsd);
         console.log(poolName, tokenSymbol, 'totalBorrowInUsd', totalBorrowUsd);
 
-        const supplyApy = (1 + (Number(assetData.supplyInterest) / 1e12) * 86400) ** 365 - 1;
-        const borrowApy = (1 + (Number(assetData.borrowInterest) / 1e12) * 86400) ** 365 - 1;
+        const supplyApy = calculateApy(assetData.supplyInterest);
+        const borrowApy = calculateApy(assetData.borrowInterest);
 
-        console.log(poolName, tokenSymbol, 'supplyApy', supplyApy * 100);
-        console.log(poolName, tokenSymbol, 'borrowApy', borrowApy * 100);
+        console.log(poolName, tokenSymbol, 'supplyApy', supplyApy);
+        console.log(poolName, tokenSymbol, 'borrowApy', borrowApy);
 
         const apyRewardData = rewardApys.find(
             (r) =>
@@ -677,12 +679,12 @@ async function getPoolData(
       project: 'evaa-protocol',
       symbol: tokenSymbol === 'TON' ? 'GRAM' : tokenSymbol,
       tvlUsd: totalSupplyUsd - totalBorrowUsd,
-      apyBase: supplyApy * 100,
+      apyBase: supplyApy,
       apyReward,
       rewardTokens: [
         ...new Set([...rewardTokensSupply, ...rewardTokensBorrow]),
       ],
-      apyBaseBorrow: borrowApy * 100,
+      apyBaseBorrow: borrowApy,
       apyRewardBorrow,
       underlyingTokens: [token],
       url: `https://app.evaa.finance/token/${tokenSymbol}?pool=${poolName}`,
@@ -694,6 +696,7 @@ async function getPoolData(
       borrowToken: token,
       ltv: Number(assetConfig.collateralFactor) / 10000,
       borrowable,
+      ...(isPaused && { frozen: true }),
       poolMeta: `${poolName} Pool`
     };
   });
