@@ -1,10 +1,12 @@
 const sdk = require('@defillama/sdk');
+const { ethers } = require('ethers');
 const utils = require('./utils');
 
 // Same Swap layout as dimension-adapters/helpers/joe.ts for both LB versions.
 // Each bytes32 packs token X in the low 128 bits and Y in the high 128 bits.
-const swapEvent =
-  'event Swap(address indexed sender, address indexed to, uint24 id, bytes32 amountsIn, bytes32 amountsOut, uint24 volatilityAccumulator, bytes32 totalFees, bytes32 protocolFees)';
+const swapInterface = new ethers.utils.Interface([
+  'event Swap(address indexed sender, address indexed to, uint24 id, bytes32 amountsIn, bytes32 amountsOut, uint24 volatilityAccumulator, bytes32 totalFees, bytes32 protocolFees)',
+]);
 
 const binPrice = (step, id) => (1 + step / 1e4) ** (Number(id) - 2 ** 23);
 
@@ -55,14 +57,19 @@ async function getPools(version, network, factory) {
       chain,
       fromBlock: fromBlock + 1,
       toBlock: block,
-      eventAbi: swapEvent,
+      topic: swapInterface.getEventTopic('Swap'),
       noTarget: true,
-      onlyArgs: false,
+      entireLog: true,
     }),
   ]);
 
   const swaps = new Map(pairs.map((pair) => [pair.toLowerCase(), []]));
-  for (const log of logs) swaps.get(log.address.toLowerCase())?.push(log.args);
+  // Unrelated contracts can emit the same topic. Decode only factory pairs.
+  for (const log of logs) {
+    const pairSwaps = swaps.get(log.address.toLowerCase());
+    if (!pairSwaps) continue;
+    pairSwaps.push(swapInterface.parseLog(log).args);
+  }
 
   // The v2.2 factory includes thousands of dormant launches. Pricing all
   // of them exhausts the price API limit before we reach the active pools.
