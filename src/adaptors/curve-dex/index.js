@@ -27,6 +27,22 @@ const sanitizeText = (value) =>
 
 const THREE_CRV_ADDRESS = '0x6c3F90f043a72FA612cbac8115EE7e52BDe6E490';
 
+// Curve's API can value a base-pool LP token at par (crvRenWSBTC ~ 1 BTC) on
+// some days and at the base pool's depegged underlying composition on others,
+// which makes pool.usdTotal for the metapools that hold it jump ~10x.
+// Value those pools from the underlying coin balances instead.
+const getUnderlyingTvlUsd = (pool) => {
+  if (!pool.coins?.some((c) => c.isBasePoolLpToken)) return;
+  if (!Array.isArray(pool.underlyingCoins) || !pool.underlyingCoins.length) return;
+  const tvlUsd = pool.underlyingCoins.reduce((sum, coin) => {
+    const balance = Number(coin.poolBalance) / 10 ** Number(coin.decimals);
+    const price = Number(coin.usdPrice);
+    if (!Number.isFinite(balance) || !Number.isFinite(price)) return sum;
+    return sum + balance * price;
+  }, 0);
+  return Number.isFinite(tvlUsd) && tvlUsd > 0 ? tvlUsd : undefined;
+};
+
 const crv = {
   ethereum: '0xD533a949740bb3306d119CC777fa900bA034cd52',
   arbitrum: '0x11cDb42B0EB46D95f990BeDD4695A6e3fA034978',
@@ -479,7 +495,7 @@ const main = async () => {
           )
           .reduce((a, b) => a + b, 0);
       } else {
-        tvlUsd = pool.usdTotal;
+        tvlUsd = getUnderlyingTvlUsd(pool) ?? pool.usdTotal;
       }
 
       if (tvlUsd < 1) {
