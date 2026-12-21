@@ -27,20 +27,61 @@ const sanitizeText = (value) =>
 
 const THREE_CRV_ADDRESS = '0x6c3F90f043a72FA612cbac8115EE7e52BDe6E490';
 
+// Curve's API sometimes misprices a coin by an order of magnitude (Polygon
+// amWBTC/amWETH ~33x and stMATIC ~11x too low in Dec 2026), which corrupts
+// pool.usdTotal. When a coin's Curve price is more than MAX_PRICE_DEVIATION
+// away from a confident coins.llama.fi price, the coins price is used instead.
+const MAX_PRICE_DEVIATION = 3;
+const MIN_PRICE_CONFIDENCE = 0.9;
+const COINS_CHAIN = { avalanche: 'avax' };
+
+const getLlamaPrices = async (blockchainId, pools) => {
+  const chain = COINS_CHAIN[blockchainId] ?? blockchainId;
+  const keyOf = (coin) => `${chain}:${String(coin.address).toLowerCase()}`;
+  const keys = new Set(
+    pools.flatMap((pool) =>
+      [...pool.coins, ...(pool.underlyingCoins ?? [])].map(keyOf)
+    )
+  );
+  const prices = await utils.getPriceApiCoins([...keys]);
+  return (coin) => prices[keyOf(coin)];
+};
+
+// Sum coin balances in USD, swapping in the coins.llama.fi price for any coin
+// whose Curve price is off by more than MAX_PRICE_DEVIATION.
+const sumCoinsUsd = (coins, llamaPrice) => {
+  let repriced = false;
+  const tvlUsd = coins.reduce((sum, coin) => {
+    const balance = Number(coin.poolBalance) / 10 ** Number(coin.decimals);
+    let price = Number(coin.usdPrice);
+    const llama = llamaPrice(coin);
+    if (
+      price > 0 &&
+      llama?.price > 0 &&
+      (llama.confidence ?? 1) >= MIN_PRICE_CONFIDENCE
+    ) {
+      const ratio = llama.price / price;
+      if (ratio > MAX_PRICE_DEVIATION || ratio < 1 / MAX_PRICE_DEVIATION) {
+        price = llama.price;
+        repriced = true;
+      }
+    }
+    if (!Number.isFinite(balance) || !Number.isFinite(price)) return sum;
+    return sum + balance * price;
+  }, 0);
+  return Number.isFinite(tvlUsd) && tvlUsd > 0
+    ? { tvlUsd, repriced }
+    : undefined;
+};
+
 // Curve's API can value a base-pool LP token at par (crvRenWSBTC ~ 1 BTC) on
 // some days and at the base pool's depegged underlying composition on others,
 // which makes pool.usdTotal for the metapools that hold it jump ~10x.
 // Value those pools from the underlying coin balances instead.
-const getUnderlyingTvlUsd = (pool) => {
+const getUnderlyingTvlUsd = (pool, llamaPrice) => {
   if (!pool.coins?.some((c) => c.isBasePoolLpToken)) return;
   if (!Array.isArray(pool.underlyingCoins) || !pool.underlyingCoins.length) return;
-  const tvlUsd = pool.underlyingCoins.reduce((sum, coin) => {
-    const balance = Number(coin.poolBalance) / 10 ** Number(coin.decimals);
-    const price = Number(coin.usdPrice);
-    if (!Number.isFinite(balance) || !Number.isFinite(price)) return sum;
-    return sum + balance * price;
-  }, 0);
-  return Number.isFinite(tvlUsd) && tvlUsd > 0 ? tvlUsd : undefined;
+  return sumCoinsUsd(pool.underlyingCoins, llamaPrice);
 };
 
 const crv = {
@@ -388,6 +429,10 @@ const main = async () => {
       blacklist,
     ] = poolData;
     const blacklistedAddresses = blacklist[blockchainId] ?? new Set();
+    const llamaPrice = await getLlamaPrices(
+      blockchainId,
+      Object.values(addressToPool)
+    );
 
     let factoryAprData;
     if (['optimism', 'celo', 'kava', 'base'].includes(blockchainId)) {
@@ -486,6 +531,9 @@ const main = async () => {
       const x = pool.coins.find((c) => c.address === am3CRV && c.usdPrice > 2);
 
       let tvlUsd;
+      // Curve's reward APRs divide by its own usdTotal; rescale them when the
+      // pool is revalued because of a mispriced coin
+      let rewardScale = 1;
       if (x) {
         tvlUsd = pool.coins
           .map((c) =>
@@ -495,7 +543,13 @@ const main = async () => {
           )
           .reduce((a, b) => a + b, 0);
       } else {
-        tvlUsd = getUnderlyingTvlUsd(pool) ?? pool.usdTotal;
+        const underlying = getUnderlyingTvlUsd(pool, llamaPrice);
+        const own = sumCoinsUsd(pool.coins, llamaPrice);
+        tvlUsd =
+          underlying?.tvlUsd ?? (own?.repriced ? own.tvlUsd : pool.usdTotal);
+        if ((underlying ?? own)?.repriced && pool.usdTotal > 0) {
+          rewardScale = pool.usdTotal / tvlUsd;
+        }
       }
 
       if (tvlUsd < 1) {
@@ -524,8 +578,8 @@ const main = async () => {
                 '0x9F2fE3500B1a7E285FDc337acacE94c480e00130',
                 '0x29A3d66B30Bc4AD674A4FDAF27578B64f6afbFe7',
               ].includes(address)
-            ? aprExtra
-            : aprCrv + aprExtra,
+            ? aprExtra * rewardScale
+            : (aprCrv + aprExtra) * rewardScale,
         rewardTokens: rewardTokens.flat(),
         underlyingTokens,
         url,
