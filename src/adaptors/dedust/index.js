@@ -85,8 +85,9 @@ const getApy = async () => {
                 symbol = `${leftSym}-${rightSym}`;
             }
 
-            const aprFees = Number(p.apr_fees) || 0;
-            const apyBase = (Math.pow(1 + aprFees / 100 / 365, 365) - 1) * 100;
+            // DeDust's apr_fees is a 24h fee APR; publish it as-is instead of
+            // compounding a one-day spike into an impossible APY.
+            const apyBase = Number(p.apr_fees) || 0;
             const apyReward = Number(p.apr_rewards) || 0;
             const rewardAssets = Array.isArray(p.reward_assets)
                 ? p.reward_assets.filter((a) => typeof a === 'string').map(formatAddress)
