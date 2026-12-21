@@ -59,7 +59,7 @@ const apy = async () => {
       chain: 'Cardano',
       project: 'liqwid',
       symbol: market.id,
-      tvlUsd: market.liquidity * market.asset.price,
+      tvlUsd: (market.supply - market.borrow) * market.asset.price,
       apyReward:
         market.lqSupplyAPY * 100 > 100
           ? market.lqSupplyAPY
