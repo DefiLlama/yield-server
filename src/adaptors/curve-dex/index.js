@@ -38,17 +38,12 @@ const COINS_CHAIN = { avalanche: 'avax' };
 const getLlamaPrices = async (blockchainId, pools) => {
   const chain = COINS_CHAIN[blockchainId] ?? blockchainId;
   const keyOf = (coin) => `${chain}:${String(coin.address).toLowerCase()}`;
-  const keys = [
-    ...new Set(
-      pools.flatMap((pool) =>
-        [...(pool.coins ?? []), ...(pool.underlyingCoins ?? [])].map(keyOf)
-      )
-    ),
-  ];
-  const prices = await utils.getPriceApiCoins(keys).catch((error) => {
-    console.error(`curve-dex: ${blockchainId} coins prices failed`, error?.message);
-    return {};
-  });
+  const keys = new Set(
+    pools.flatMap((pool) =>
+      [...pool.coins, ...(pool.underlyingCoins ?? [])].map(keyOf)
+    )
+  );
+  const prices = await utils.getPriceApiCoins([...keys]);
   return (coin) => prices[keyOf(coin)];
 };
 
@@ -87,12 +82,6 @@ const getUnderlyingTvlUsd = (pool, llamaPrice) => {
   if (!pool.coins?.some((c) => c.isBasePoolLpToken)) return;
   if (!Array.isArray(pool.underlyingCoins) || !pool.underlyingCoins.length) return;
   return sumCoinsUsd(pool.underlyingCoins, llamaPrice);
-};
-
-// Value a pool from its own coins when one of them is mispriced by Curve.
-const getRepricedTvlUsd = (pool, llamaPrice) => {
-  const result = sumCoinsUsd(pool.coins ?? [], llamaPrice);
-  return result?.repriced ? result.tvlUsd : undefined;
 };
 
 const crv = {
@@ -555,14 +544,10 @@ const main = async () => {
           .reduce((a, b) => a + b, 0);
       } else {
         const underlying = getUnderlyingTvlUsd(pool, llamaPrice);
-        const repricedTvlUsd = underlying
-          ? undefined
-          : getRepricedTvlUsd(pool, llamaPrice);
-        tvlUsd = underlying?.tvlUsd ?? repricedTvlUsd ?? pool.usdTotal;
-        const repriced = underlying
-          ? underlying.repriced
-          : repricedTvlUsd !== undefined;
-        if (repriced && pool.usdTotal > 0) {
+        const own = sumCoinsUsd(pool.coins, llamaPrice);
+        tvlUsd =
+          underlying?.tvlUsd ?? (own?.repriced ? own.tvlUsd : pool.usdTotal);
+        if ((underlying ?? own)?.repriced && pool.usdTotal > 0) {
           rewardScale = pool.usdTotal / tvlUsd;
         }
       }
