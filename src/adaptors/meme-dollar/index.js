@@ -50,18 +50,39 @@ const usdcAPRInfo = async (chain) => {
   return getAPR.output;
 };
 
+// The helper values PINA at the DAO oracle price, which has been stuck at $1
+// while PINA trades around $0.001. Returns market price / oracle price, with
+// the market price taken from the PINA-USDC pair reserves.
+const pinaPriceRatio = async (chain) => {
+  const PINA_USDC = '0x58624E7a53700cb39772E0267ca0AC70f064078B';
+  const [oracle, usdcBal, pinaBal] = await Promise.all([
+    sdk.api.abi.call({
+      target: apyhelper,
+      abi: abi.find(({ name }) => name === 'getOraclePrice'),
+      chain,
+    }),
+    sdk.api.erc20.balanceOf({ target: USDC, owner: PINA_USDC, chain }),
+    sdk.api.erc20.balanceOf({ target: PINA, owner: PINA_USDC, chain }),
+  ]);
+  const marketPrice = BN(usdcBal.output)
+    .div(1e6)
+    .div(BN(pinaBal.output).div(1e18));
+  return Number(marketPrice.div(BN(oracle.output).div(1e18)).toString());
+};
+
 const poolsFunction = async () => {
   const chain = 'Ethereum';
   const pool = await poolInfo(chain.toLowerCase());
   const usdctvl = await usdctvlInfo(chain.toLowerCase());
   const usdcapr = await usdcAPRInfo(chain.toLowerCase());
+  const ratio = await pinaPriceRatio(chain.toLowerCase());
 
   const forge = {
     pool: '0x02814F435dD04e254Be7ae69F61FCa19881a780D-ethereum',
     chain: chain,
     project: 'meme-dollar',
     symbol: 'PINA',
-    tvlUsd: Number(BN(pool[0].output[2]).div(1e18).toString()),
+    tvlUsd: Number(BN(pool[0].output[2]).div(1e18).toString()) * ratio,
     apy: Number(BN(pool[0].output[1]).div(1e6).toString()),
     rewardTokens: ['0x02814F435dD04e254Be7ae69F61FCa19881a780D'],
     poolMeta: '5day lockup',
@@ -73,7 +94,7 @@ const poolsFunction = async () => {
     chain: chain,
     project: 'meme-dollar',
     symbol: 'PINA-USDC',
-    tvlUsd: Number(BN(usdctvl[0].output).div(1e18).toString()),
+    tvlUsd: Number(BN(usdctvl[0].output).div(1e18).toString()) * ratio,
     apy: Number(BN(usdcapr[0].output).div(1e6).toString()),
     rewardTokens: ['0x02814F435dD04e254Be7ae69F61FCa19881a780D'],
     poolMeta: '3day lockup',
@@ -85,7 +106,7 @@ const poolsFunction = async () => {
     chain: chain,
     project: 'meme-dollar',
     symbol: 'PINA-MEME',
-    tvlUsd: Number(BN(pool[0].output[5]).div(1e18).toString()),
+    tvlUsd: Number(BN(pool[0].output[5]).div(1e18).toString()) * ratio,
     apy: Number(BN(pool[0].output[4]).div(1e6).toString()),
     rewardTokens: ['0x02814F435dD04e254Be7ae69F61FCa19881a780D'],
     poolMeta: '3day lockup',
@@ -98,7 +119,8 @@ const poolsFunction = async () => {
     project: 'meme-dollar',
     symbol: 'MEME-ETH',
     tvlUsd: Number(BN(pool[0].output[8]).div(1e18).toString()),
-    apy: Number(BN(pool[0].output[7]).div(1e6).toString()),
+    // TVL here is WETH-based, so only the PINA reward side needs repricing
+    apy: Number(BN(pool[0].output[7]).div(1e6).toString()) * ratio,
     rewardTokens: ['0x02814F435dD04e254Be7ae69F61FCa19881a780D'],
     poolMeta: '3day lockup',
     underlyingTokens: [MEME, WETH],
