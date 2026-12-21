@@ -4,9 +4,10 @@ const { createRestReader } = require('./rest');
 jest.mock('axios');
 
 const addr = '0x0000000000000000000000000000000000000001';
+const addr2 = '0x0000000000000000000000000000000000000002';
 const market = '0x' + '01'.repeat(32);
 const unpricedMarket = '0x' + '02'.repeat(32);
-const vaultRow = { chain_id: 137, vault_address: addr, asset_address: addr };
+const vaultRow = { chain_id: 137, vault_address: addr, asset_address: addr, symbol: 'mUSDC' };
 
 afterEach(() => jest.restoreAllMocks());
 
@@ -133,6 +134,9 @@ test('runs all chains without a preview scope and preserves results across failu
   await expect(apy()).resolves.toMatchObject([{
     pool: `morpho-blue-${market}-ethereum`,
     tvlUsd: 0,
+    apyBaseBorrow: 0,
+    debtCeilingUsd: 0,
+    ltv: undefined,
   }]);
   const marketListCalls = get.mock.calls.filter(([path]) => path === '/markets/blue/markets');
   expect(new Set(marketListCalls.map(([, { params }]) => params.chain_ids))).toEqual(
@@ -141,4 +145,43 @@ test('runs all chains without a preview scope and preserves results across failu
   expect(log).toHaveBeenCalledWith(expect.stringContaining('incomplete /markets/blue/markets for chain 1:'));
   expect(log).toHaveBeenCalledWith(expect.stringContaining('skipping /v0/vaults-v2 for chain 1:'));
   expect(log).toHaveBeenCalledWith(expect.stringContaining('skipping base (chainId 8453):'));
+});
+
+test('keeps healthy items on single-item failure, retries uncached token errors, and skips symbol-less vaults', async () => {
+  const log = jest.spyOn(console, 'error').mockImplementation(() => {});
+  let tokenAttempts = 0;
+  const failingVault = { ...vaultRow, vault_address: addr };
+  const healthyVault = { ...vaultRow, vault_address: addr2 };
+  const symbollessVault = { chain_id: 137, vault_address: addr2, asset_address: addr, symbol: null };
+  // Put healthyVault in a later batch so it retries token() after cache eviction.
+  const paddedList = [failingVault, symbollessVault, symbollessVault, symbollessVault, healthyVault];
+  const get = jest.fn(async (url) => {
+    if (url === '/markets/blue/markets' || url === '/v0/vaults-v2') {
+      return { data: { data: [], cursor: null } };
+    }
+    if (url === '/v0/vaults-v1') return { data: { data: paddedList, cursor: null } };
+    if (url === `/v0/tokens/137:${addr}`) {
+      tokenAttempts++;
+      if (tokenAttempts === 1) throw { response: { status: 503 } };
+      return { data: { data: { decimals: 6 } } };
+    }
+    if (url === `/v0/tokens/137:${addr}/price`) return { data: { data: { price: 2 } } };
+    if (url === `/v0/vaults-v1/137:${addr}/state`) throw { response: { status: 500 } };
+    if (url === `/v0/vaults-v1/137:${addr2}/state`) {
+      return { data: { data: { total_assets: '5000000000', total_supply: '5000000000' } } };
+    }
+    if (url === `/v0/vaults-v1/137:${addr2}/apy-averages`) return { data: { data: { apy: 0.04 } } };
+    throw new Error(`Unexpected request: ${url}`);
+  });
+  axios.create.mockReturnValue({ get });
+
+  const { earnV1 } = await createRestReader().fetchChainData(137);
+  expect(earnV1).toHaveLength(1);
+  expect(earnV1[0]).toMatchObject({
+    address: addr2,
+    symbol: 'mUSDC',
+    state: { totalAssetsUsd: 10000, baseApyDay: 0.04 },
+  });
+  expect(tokenAttempts).toBe(2);
+  expect(log).toHaveBeenCalledWith(expect.stringContaining('skipping item in /v0/vaults-v1 for chain 137:'));
 });

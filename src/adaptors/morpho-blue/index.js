@@ -177,7 +177,7 @@ const apy = async () => {
           Number.isFinite(assetDecimals) &&
           totalSupplyRaw > 0
             ? (totalAssetsRaw / totalSupplyRaw) * 10 ** (18 - assetDecimals)
-            : null;
+            : undefined;
 
         return {
           pool: `morpho-vault-v1-${vault.address}-${chain}`,
@@ -196,7 +196,13 @@ const apy = async () => {
     const earnV2Pools = buildVaultV2Pools(earnV2, chain);
 
     const borrowPools = borrow.map((market) => {
-      if (!market.collateralAsset?.symbol || !market.state) return null;
+      if (
+        !market.collateralAsset?.symbol ||
+        !market.collateralAsset?.address ||
+        !market.state
+      ) {
+        return null;
+      }
       // Skip expired PT collateral markets
       if (
         expiredPTAddresses.has(market.collateralAsset.address.toLowerCase())
@@ -213,16 +219,16 @@ const apy = async () => {
         apyBase: 0,
         tvlUsd: market.state.collateralAssetsUsd || 0,
         underlyingTokens: [market.collateralAsset.address],
-        apyBaseBorrow: market.state.borrowApy * 100,
+        apyBaseBorrow: (market.state.borrowApy ?? 0) * 100,
         totalSupplyUsd: market.state.collateralAssetsUsd ?? undefined,
         totalBorrowUsd: market.state.borrowAssetsUsd ?? 0,
         availableBorrowUsd: market.state.liquidityAssetsUsd ?? undefined,
         debtCeilingUsd:
-          market.state.supplyAssetsUsd - market.state.borrowAssetsUsd,
-        ltv: market.lltv / 1e18,
+          (market.state.supplyAssetsUsd ?? 0) - (market.state.borrowAssetsUsd ?? 0),
+        ltv: market.lltv != null ? market.lltv / 1e18 : undefined,
         mintedCoin: market.loanAsset?.symbol,
         borrowToken: market.loanAsset?.address,
-        borrowable: market.lltv > 0,
+        borrowable: Number(market.lltv) > 0,
         borrowMarketOnly: true,
         url: `https://app.morpho.org/${getChainSlug(chain)}/market/${market.uniqueKey}`,
       };

@@ -39,7 +39,7 @@ const RED_WARNING_BLACKLIST = new Set([
 ]);
 
 const isBlacklisted = (chainId, id) =>
-  RED_WARNING_BLACKLIST.has(`${chainId}:${id.toLowerCase()}`);
+  Boolean(id) && RED_WARNING_BLACKLIST.has(`${chainId}:${id.toLowerCase()}`);
 
 const usd = (raw, decimals, price) => {
   if (raw == null || decimals == null || price == null) return null;
@@ -55,18 +55,33 @@ const marketAsset = (asset) =>
     price: { usd: asset.price_usd },
   };
 
-async function mapBatches(items, mapper) {
+async function mapBatches(items, mapper, label) {
   const rows = [];
+  let failed = 0;
+  let firstError;
   for (let i = 0; i < items.length; i += CONCURRENCY) {
-    rows.push(...(await Promise.all(items.slice(i, i + CONCURRENCY).map(mapper))));
+    const results = await Promise.allSettled(
+      items.slice(i, i + CONCURRENCY).map(mapper)
+    );
+    for (const result of results) {
+      if (result.status === 'fulfilled') {
+        if (result.value) rows.push(result.value);
+      } else {
+        failed++;
+        if (!firstError) firstError = result.reason;
+        console.error(`Morpho REST: skipping item in ${label}: ${result.reason?.message || result.reason}`);
+      }
+    }
   }
-  return rows.filter(Boolean);
+  if (items.length > 0 && failed === items.length) throw firstError;
+  return rows;
 }
 
 function createRestReader(apiKey) {
+  const key = apiKey?.trim() || undefined;
   const client = axios.create({
-    baseURL: apiKey ? 'https://private.api.morpho.org' : 'https://api.morpho.org',
-    headers: { accept: 'application/json', ...(apiKey && { 'x-api-key': apiKey }) },
+    baseURL: key ? 'https://private.api.morpho.org' : 'https://api.morpho.org',
+    headers: { accept: 'application/json', ...(key && { 'x-api-key': key }) },
     timeout: 15000,
     maxRedirects: 0,
   });
@@ -110,14 +125,20 @@ function createRestReader(apiKey) {
     const selector = `${chainId}:${address.toLowerCase()}`;
     if (!tokens.has(selector)) {
       const path = `/v0/tokens/${selector}`;
-      tokens.set(selector, Promise.all([
+      const pending = Promise.all([
         get(path, undefined, { allowNotFound: true }),
         get(`${path}/price`, undefined, { allowNotFound: true }),
-      ]).then(([metadata, price]) => ({
-        address,
-        decimals: metadata?.data?.decimals,
-        price: price?.data?.price,
-      })));
+      ])
+        .then(([metadata, price]) => ({
+          address,
+          decimals: metadata?.data?.decimals,
+          price: price?.data?.price,
+        }))
+        .catch((error) => {
+          tokens.delete(selector);
+          throw error;
+        });
+      tokens.set(selector, pending);
     }
     return tokens.get(selector);
   }
@@ -130,25 +151,27 @@ function createRestReader(apiKey) {
     const [history, liquidity] = await Promise.all([
       collateral.price.usd == null
         ? null
-        : get(`${path}/state/history`, { lookback: 'one_day' }),
+        : get(`${path}/state/history`, { lookback: 'one_day' }, { allowNotFound: true }),
       loan?.price.usd == null
         ? null
         : get(`${path}/liquidity`, undefined, { allowNotFound: true }),
     ]);
-    const latest = history?.data.reduce(
-      (result, point) => point.total_collateral_assets != null &&
-        (!result || point.timestamp > result.timestamp) ? point : result,
-      null
-    );
+    const latest = Array.isArray(history?.data)
+      ? history.data.reduce(
+          (result, point) => point?.total_collateral_assets != null &&
+            (!result || point.timestamp > result.timestamp) ? point : result,
+          null
+        )
+      : null;
     const collateralAssetsUsd = usd(
       latest?.total_collateral_assets,
       collateral.decimals,
       collateral.price.usd
     );
     const reallocatableLiquidityUsd = usd(
-      liquidity?.data.reallocatable_liquidity,
+      liquidity?.data?.reallocatable_liquidity,
       loan?.decimals,
-      loan?.price.usd
+      loan?.price?.usd
     );
 
     return {
@@ -168,19 +191,21 @@ function createRestReader(apiKey) {
   }
 
   async function vault(row, isV2) {
-    if (!isV2 && isBlacklisted(row.chain_id, row.vault_address)) return null;
+    if (!row.symbol || !row.asset_address || isBlacklisted(row.chain_id, row.vault_address)) {
+      return null;
+    }
     const selector = `${row.chain_id}:${row.vault_address}`;
     const path = isV2 ? `/v1/vaults-v2/${selector}` : `/v0/vaults-v1/${selector}`;
     const [asset, state] = await Promise.all([
       token(row.chain_id, row.asset_address),
-      get(`${path}/state`),
+      get(`${path}/state`, undefined, { allowNotFound: true }),
     ]);
-    const totalAssetsUsd = usd(state.data.total_assets, asset.decimals, asset.price);
+    const totalAssetsUsd = usd(state?.data?.total_assets, asset.decimals, asset.price);
     if (totalAssetsUsd == null || totalAssetsUsd < MIN_VAULT_TVL_USD) return null;
 
     const [daily, allocations] = await Promise.all([
-      get(`${path}/apy-averages`, { lookback: 'one_day' }),
-      isV2 ? get(`/v0/vaults-v2/${selector}/allocations`) : null,
+      get(`${path}/apy-averages`, { lookback: 'one_day' }, { allowNotFound: true }),
+      isV2 ? get(`/v0/vaults-v2/${selector}/allocations`, undefined, { allowNotFound: true }) : null,
     ]);
     const vault = {
       address: row.vault_address,
@@ -192,16 +217,16 @@ function createRestReader(apiKey) {
       ? {
           ...vault,
           totalAssetsUsd,
-          baseApyDay: daily.data.apy,
-          adapterKinds: allocations.data.allocations.map((entry) => entry.adapter_kind),
+          baseApyDay: daily?.data?.apy,
+          adapterKinds: (allocations?.data?.allocations || []).map((entry) => entry.adapter_kind),
         }
       : {
           ...vault,
           state: {
-            totalAssets: state.data.total_assets,
-            totalSupply: state.data.total_supply,
+            totalAssets: state?.data?.total_assets,
+            totalSupply: state?.data?.total_supply,
             totalAssetsUsd,
-            baseApyDay: daily.data.apy,
+            baseApyDay: daily?.data?.apy,
           },
         };
   }
@@ -221,7 +246,11 @@ function createRestReader(apiKey) {
     let failed = 0;
     for (const [key, path, mapper, params] of datasets) {
       try {
-        data[key] = await mapBatches(await list(path, { ...chain, ...params }), mapper);
+        data[key] = await mapBatches(
+          await list(path, { ...chain, ...params }),
+          mapper,
+          `${path} for chain ${chainId}`
+        );
       } catch (error) {
         console.error(`Morpho REST: skipping ${path} for chain ${chainId}: ${error.message}`);
         data[key] = [];
