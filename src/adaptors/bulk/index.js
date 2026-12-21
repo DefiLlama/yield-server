@@ -53,5 +53,5 @@ module.exports = {
   protocolId: '7987',
   timetravel: false,
   apy,
-  url: 'https://www.bulk.trade/',
+  url: 'https://app.bulk.trade',
 };
