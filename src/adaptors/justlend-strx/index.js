@@ -1,4 +1,3 @@
-const sdk = require('@defillama/sdk');
 const utils = require('../utils');
 
 // STRXProxy: mints sTRX and holds the staked TRX
@@ -8,19 +7,23 @@ const WTRX = 'TNUC9Qb1rRpS5CbWLmNMxXBjyFoydXjWFR';
 const WEEK = 7 * 24 * 60 * 60 * 1000;
 const YEAR = 365 * 24 * 60 * 60 * 1000;
 
-// Tron nodes serve no historical state: the rate a week ago is the one the last deposit before then got
-const getPastRate = async (timestamp) => {
+// Events, not contract calls: public Tron nodes often refuse calls and serve no historical state
+const getLastEvent = async (name, timestamp) => {
   // TronGrid suspends a client for 5 s after a 429
   const { data } = await utils.withRetry(
     () =>
       utils.getData(
-        `https://api.trongrid.io/v1/contracts/${STRX}/events?event_name=Deposit&max_block_timestamp=${timestamp}&order_by=block_timestamp,desc&limit=1`
+        `https://api.trongrid.io/v1/contracts/${STRX}/events?event_name=${name}&max_block_timestamp=${timestamp}&order_by=block_timestamp,desc&limit=1`
       ),
     { delayMs: 5000 }
   );
-  if (!data.length)
-    throw new Error('No sTRX deposit to read the past rate from');
-  const [{ result, block_timestamp }] = data;
+  if (!data.length) throw new Error(`No sTRX ${name} event`);
+  return data[0];
+};
+
+// A deposit mints sTRX at the current exchange rate
+const getRate = async (timestamp) => {
+  const { result, block_timestamp } = await getLastEvent('Deposit', timestamp);
   return {
     rate: (result.trxAmount / result.strxAmount) * 1e12, // TRX has 6 decimals, sTRX 18
     timestamp: block_timestamp,
@@ -29,19 +32,16 @@ const getPastRate = async (timestamp) => {
 
 const apy = async () => {
   const now = Date.now();
-  const past = await getPastRate(now - WEEK);
+  const current = await getRate(now);
+  const past = await getRate(current.timestamp - WEEK);
+  const { result } = await getLastEvent('UpdateTotalUnderlying', now);
 
-  const api = new sdk.ChainApi({ chain: 'tron' });
-  const totalUnderlying = await api.call({
-    target: STRX,
-    abi: 'uint256:totalUnderlying',
-  });
-  const rate =
-    (await api.call({ target: STRX, abi: 'uint256:exchangeRate' })) / 1e18;
-
-  // sTRX's exchange rate (TRX per sTRX, net of the reserves JustLend keeps) since that deposit, annualised
+  // sTRX's exchange rate (TRX per sTRX, net of the reserves JustLend keeps) between the two deposits, annualised
   const apyBase =
-    ((rate / past.rate) ** (YEAR / (now - past.timestamp)) - 1) * 100;
+    ((current.rate / past.rate) **
+      (YEAR / (current.timestamp - past.timestamp)) -
+      1) *
+    100;
   if (!Number.isFinite(apyBase)) throw new Error(`Invalid APY: ${apyBase}`);
 
   const prices = await utils.getPriceApiCoins(['coingecko:tron']);
@@ -54,9 +54,9 @@ const apy = async () => {
       chain: utils.formatChain('tron'),
       project: 'justlend-strx',
       symbol: 'sTRX',
-      tvlUsd: (totalUnderlying / 1e6) * trxPrice,
+      tvlUsd: (result.newTotalUnderlying / 1e6) * trxPrice,
       apyBase,
-      pricePerShare: rate,
+      pricePerShare: current.rate,
       underlyingTokens: [WTRX],
       token: STRX,
       isIntrinsicSource: true,
