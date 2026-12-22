@@ -322,6 +322,7 @@ const getApy = async (comptroller) => {
       frozen: isMintPaused[i] === true,
       apyBaseBorrow,
       borrowToken: token,
+      routeGroupKey: comptroller.toLowerCase(),
       apyRewardBorrow: Number.isFinite(apyRewardBorrow) ? apyRewardBorrow : 0,
       ltv: marketsInfo[i].collateralFactorMantissa / 10 ** 18,
     };
