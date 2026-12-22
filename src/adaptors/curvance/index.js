@@ -13,7 +13,7 @@ const calcApy = (ratePerSecond) => {
   if (!rate || !Number.isFinite(rate) || rate <= 0) {
     return 0;
   }
-  return rate * SECONDS_PER_YEAR * 100;
+  return ((1 + rate) ** SECONDS_PER_YEAR - 1) * 100;
 };
 
 const getPrices = async (addresses) => {
