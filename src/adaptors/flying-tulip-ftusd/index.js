@@ -5,10 +5,11 @@ const { getPriceApiUrl } = require('../utils');
 // Flying Tulip ftUSD — yield-bearing stablecoin staked into sftUSD and
 // auto-compounding ssftUSD.
 //
-// - sftUSD: 1:1 ERC-4626 EpochRewardsVault where protocol fees collected by the
-//   ftUSD MintAndRedeem engine buy FT on the open market and distribute it per
-//   settled epoch. FT total supply is fixed; nothing is minted, so the reward
-//   APY is economic rather than emission-driven.
+// - sftUSD: 1:1 ERC-4626 EpochRewardsVault where protocol fees and strategy
+//   yield collected by the ftUSD engine buy FT on the open market and
+//   distribute it per settled epoch. FT total supply is fixed; nothing is
+//   minted, so the yield is economic (reported as apyBase) rather than
+//   emission-driven.
 // - ssftUSD: ERC-4626 auto-compounding wrapper (18-decimal shares, 6-decimal
 //   ftUSD underlying) that compounds sftUSD rewards back into ftUSD, growing
 //   its price per share (convertToAssets).
@@ -106,8 +107,8 @@ const fetchSftWindowRewardsWei = async (vault, chain, windowStart) => {
 
 const apy = async () => {
   // FT price is fetched best effort. If coins.llama.fi misses or returns 0 the
-  // price is unknown, so apyReward is reported as null (rewards can't be
-  // valued) rather than 0 (which would assert there were no rewards).
+  // price is unknown, so apyBase is reported as null (yield can't be valued)
+  // rather than 0 (which would assert there was no yield).
   let ftPrice = null;
   try {
     const ftPriceKey = `ethereum:${FT}`;
@@ -151,12 +152,12 @@ const apy = async () => {
     const scaled = totalRewardWei / 10n ** (FT_DECIMALS - PRECISION);
     const rewardFt = Number(scaled) / Number(10n ** PRECISION);
 
-    // Missing price => apyReward null (rewards can't be valued). Price known
-    // but no/zero rewards => apyReward 0 (genuinely no yield this window).
-    let apyReward = null;
+    // Missing price => apyBase null (yield can't be valued). Price known
+    // but no/zero distributions => apyBase 0 (genuinely no yield this window).
+    let apyBase = null;
     if (ftPrice !== null) {
       const rewardUsd = rewardFt * ftPrice;
-      apyReward =
+      apyBase =
         tvlUsd > 0 && rewardUsd > 0
           ? (rewardUsd / tvlUsd) * (365 / SFT_WINDOW_DAYS) * 100
           : 0;
@@ -169,8 +170,7 @@ const apy = async () => {
       project: 'flying-tulip-ftusd',
       symbol: 'sftUSD',
       tvlUsd,
-      apyReward,
-      rewardTokens: [FT],
+      apyBase,
       underlyingTokens: [FTUSD],
       poolMeta: 'staked ftUSD (FT rewards bought on open market)',
       url: 'https://flyingtulip.com/ftusd/',
