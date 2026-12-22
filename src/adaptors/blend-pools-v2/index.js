@@ -27,8 +27,14 @@ const NETWORK = {
 const getPoolIds = async () => {
   const poolIds = new Set(BLEND_POOLS);
   for (const backstopId of BACKSTOPS) {
-    const backstop = await Backstop.load(NETWORK, backstopId);
-    backstop.config.rewardZone.forEach((poolId) => poolIds.add(poolId));
+    try {
+      const backstop = await Backstop.load(NETWORK, backstopId);
+      backstop.config.rewardZone.forEach((poolId) => poolIds.add(poolId));
+    } catch (e) {
+      console.error(
+        `blend-pools-v2: backstop ${backstopId} reward zone skipped: ${e.message}`
+      );
+    }
   }
   return poolIds;
 };
