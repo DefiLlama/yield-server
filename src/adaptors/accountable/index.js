@@ -6,6 +6,8 @@ const API_URL = 'https://yield.accountable.capital/api/loan';
 const chainIdToName = { 1: 'ethereum', 56: 'bsc', 143: 'monad', 1672: 'pharos', 4114: 'citrea', 4663: 'robinhood' };
 const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';
 
+const isLooping = (item) => item.loan_implementation === 'LOOPING';
+
 const abis = {
     asset: 'function asset() view returns (address)',
     convertToAssets: 'function convertToAssets(uint256 shares) view returns (uint256)',
@@ -113,6 +115,36 @@ const getVaultStats = async(vaults, chain = 'monad') => {
     }, {});
 };
 
+// Looping vaults have no rolling-window APY in the API: apy_7d repeats net_apy,
+// an estimate that doesn't match what the share price pays. Annualize the 7d
+// share price growth instead, compounded like the API does for NAV vaults.
+const getSharePriceApy = async(vaults, chain) => {
+    const now = Math.floor(Date.now() / 1000);
+    const blocks = await utils.getBlocksByTime([now, now - 7 * 24 * 60 * 60], chain);
+    const [current, previous] = await Promise.all(
+        blocks.map((block) =>
+            sdk.api.abi.multiCall({
+                chain,
+                block,
+                abi: abis.convertToAssets,
+                calls: vaults.map((vault) => ({
+                    target: vault,
+                    params: ['1000000000000000000'],
+                })),
+                permitFailure: true,
+            })
+        )
+    );
+    return Object.fromEntries(
+        vaults.map((vault, i) => {
+            const growth = Number(current.output[i].output) / Number(previous.output[i].output);
+            const apy = (growth ** (365 / 7) - 1) * 100;
+            // No price 7d ago (younger vault): no apyBase, same as NAV vaults.
+            return [vault, growth > 0 && Number.isFinite(apy) ? apy : null];
+        })
+    );
+};
+
 const getNonTokenRewards = async(loans) => {
     const keys = new Set(
         loans.flatMap((item) =>
@@ -166,6 +198,26 @@ const apy = async() => {
         })
     );
 
+    const loopingVaultsByChain = {};
+    activeLoans.filter(isLooping).forEach((item) => {
+        const meta = loanMetaMap[item.id];
+        if (!meta) return;
+        (loopingVaultsByChain[chainIdToName[item.chain_id]] ||= []).push(meta.vault);
+    });
+    const sharePriceApy = {};
+    await Promise.all(
+        Object.entries(loopingVaultsByChain).map(async([chain, vaults]) => {
+            try {
+                const apys = await getSharePriceApy(vaults, chain);
+                for (const [address, value] of Object.entries(apys)) {
+                    sharePriceApy[`${chain}:${address}`] = value;
+                }
+            } catch (e) {
+                console.error(`accountable: share price APY failed on ${chain}: ${e.message}`);
+            }
+        })
+    );
+
     const underlyingsByChain = {};
     activeLoans.forEach((item) => {
         const meta = loanMetaMap[item.id];
@@ -211,8 +263,9 @@ const apy = async() => {
             // vaults here (contractual open/fixed-term vaults also carry apy_7d, so
             // it can't be used for detection); they take the net_apy path.
             const navWindowApy = item.apy_7d ?? item.apy_30d;
-            const baseApy =
-                item.apy_inception_annualized != null
+            const baseApy = isLooping(item)
+                ? sharePriceApy[`${chainName}:${vaultAddress}`] ?? null
+                : item.apy_inception_annualized != null
                     ? (navWindowApy != null ? Number(navWindowApy) : null)
                     : item.net_apy != null
                         ? Number(item.net_apy) - (rewardBoostPct + pointBoostPct)
