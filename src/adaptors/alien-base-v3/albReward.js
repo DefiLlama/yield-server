@@ -3,7 +3,6 @@ const { getBunniVaultsForPool, getPricePerFullShare, getProtocolFee, getPoolData
 
 const utils = require('../utils');
 const sdk = require('@defillama/sdk');
-const { fetchPoolsFromSubgraph, fetchTokenPricesFromSubgraph } = require('./subgraphCalls');
 
 const ALB = {
   base: '0x1dd2d631c92b1acdfcdd51a0f7145a50130050c4',
@@ -32,7 +31,7 @@ const chainIds = {
   },
 };
 
-const getFarmApyReward = (pid, tvlUsd, chain, prices, subgraphPrices, rewards) => {
+const getFarmApyReward = (pid, tvlUsd, chain, prices, rewards) => {
   const { addresses, symbols, decimals, rewardsPerSec } = rewards;
 
   let apyReward = 0;
@@ -43,7 +42,7 @@ const getFarmApyReward = (pid, tvlUsd, chain, prices, subgraphPrices, rewards) =
     const rewardPerSec = rewardsPerSec[i];
     const tokenDecimals = decimals[i];
 
-    const tokenPrice = prices[`${chain}:${tokenAddress.toLowerCase()}`]?.price || subgraphPrices[tokenAddress.toLowerCase()]?.derivedUSD || 0;
+    const tokenPrice = prices[`${chain}:${tokenAddress.toLowerCase()}`]?.price || 0;
 
     const yearlyRewardUsd = (rewardPerSec / Math.pow(10, tokenDecimals)) * SECONDS_IN_YEAR * tokenPrice;
 
@@ -82,8 +81,7 @@ const mapInBatches = async (items, batchSize, fn) => {
   return results;
 };
 
-const processPoolInfos = async (poolInfos, volumeUsd7dByPool) => {
-  const pools = await fetchPoolsFromSubgraph();
+const processPoolInfos = async (poolInfos, volumeUsd7dByPool, pools) => {
   const {protocolFee, newProtocolFee} = await getProtocolFee();
 
   const allTokens = [
@@ -92,7 +90,6 @@ const processPoolInfos = async (poolInfos, volumeUsd7dByPool) => {
   ];
 
   const { albPrice, prices } = await getBaseTokensPrice(allTokens, 'base');
-  const subgraphPrices = await fetchTokenPricesFromSubgraph();
 
   const poolsWithVaults = (
     await mapInBatches(pools, 10, async (pool) => ({
@@ -122,8 +119,8 @@ const processPoolInfos = async (poolInfos, volumeUsd7dByPool) => {
 
     const { slot0, fee, liquidity } = poolData;
 
-    const token0Price = prices[`base:${tokens.token0.address?.toLowerCase()}`]?.price || subgraphPrices[tokens.token0.address?.toLowerCase()]?.derivedUSD || 0;
-    const token1Price = prices[`base:${tokens.token1.address?.toLowerCase()}`]?.price || subgraphPrices[tokens.token1.address?.toLowerCase()]?.derivedUSD || 0;
+    const token0Price = prices[`base:${tokens.token0.address?.toLowerCase()}`]?.price || 0;
+    const token1Price = prices[`base:${tokens.token1.address?.toLowerCase()}`]?.price || 0;
     const symbol = prices[`base:${tokens.token0.address?.toLowerCase()}`]?.symbol + '-' + prices[`base:${tokens.token1.address?.toLowerCase()}`]?.symbol;
 
     const poolResults = await Promise.all(
@@ -174,7 +171,6 @@ const processPoolInfos = async (poolInfos, volumeUsd7dByPool) => {
           totalUSDValue,
           'base',
           prices,
-          subgraphPrices,
           matchingPoolInfo.rewards
         );
         extraApy = apyReward;
@@ -224,7 +220,7 @@ const processPoolInfos = async (poolInfos, volumeUsd7dByPool) => {
 };
 
 
-const getAlbAprs = async (chain, volumeUsd7dByPool = {}) => {
+const getAlbAprs = async (chain, volumeUsd7dByPool = {}, pools = []) => {
   if (chainIds[chain] === undefined) return [];
 
   const abi = chainIds[chain].abi;
@@ -239,7 +235,7 @@ const getAlbAprs = async (chain, volumeUsd7dByPool = {}) => {
   // Pid 0 is a real farm here. The old masterchef skip does not apply: that pid was ALB
   // staking, and on the Distributor it is the full-range ALB/WETH vault.
   const pids = Array.from({ length: poolLength }, (_, i) => i);
-  if (pids.length === 0) return processPoolInfos([], volumeUsd7dByPool);
+  if (pids.length === 0) return processPoolInfos([], volumeUsd7dByPool, pools);
 
   const calls = pids.map((pid) => ({ target: DISTRIBUTOR, params: [pid] }));
   const [poolInfo, poolRewards] = await Promise.all([
@@ -287,7 +283,7 @@ const getAlbAprs = async (chain, volumeUsd7dByPool = {}) => {
     byToken.set(key, existing);
   });
 
-  return processPoolInfos([...byToken.values()], volumeUsd7dByPool);
+  return processPoolInfos([...byToken.values()], volumeUsd7dByPool, pools);
 };
 
 const getBaseTokensPrice = async (allTokens, chain) => {
@@ -324,7 +320,7 @@ const getBaseTokensPrice = async (allTokens, chain) => {
     prices[albId] = albriceData;
   }
 
-  return { albPrice: albriceData.price, prices };
+  return { albPrice: albriceData?.price, prices };
 };
 
 module.exports = {
