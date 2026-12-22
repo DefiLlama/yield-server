@@ -83,6 +83,7 @@ const getApy = async (poolId, backstop, blndPrice) => {
         // Estimated daily compounding
         apyBaseBorrow: reserve.estBorrowApy * 100,
         borrowToken: reserve.assetId,
+        routeGroupKey: poolId.toLowerCase(),
         apyRewardBorrow: borrowEmissionsAPR * 100,
         ltv: FixedMath.toFloat(BigInt(reserve.config.c_factor), 7),
         poolMeta: `${pool.metadata.name} Pool`,

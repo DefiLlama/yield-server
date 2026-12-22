@@ -45,6 +45,7 @@ const buildDataSource = async (poolArr, depositsStakingInfo, loanType) => {
       apyBase,
       apyBaseBorrow,
       borrowToken: String(pool.assetId == 0 ? 1 : pool.assetId),
+      routeGroupKey: String(loanAppId),
       ltv,
       borrowable,
       availableBorrowUsd,

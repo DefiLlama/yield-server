@@ -197,6 +197,7 @@ const fetchMarketData = async (target) => {
       availableBorrowUsd,
       apyBaseBorrow: Number(p.variableBorrowRate) / 1e25,
       borrowToken: pool.tokenAddress,
+      routeGroupKey: target.toLowerCase(),
       ltv: poolsReservesConfigurationData.output[i].output.ltv / 10000,
       url,
       borrowable: poolsReservesConfigurationData.output[i].output.borrowingEnabled,
