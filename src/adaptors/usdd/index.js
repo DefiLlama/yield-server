@@ -46,8 +46,8 @@ const savingsPool = async (chain, { sUSDD, USDD, url }, price) => {
     pricePerShare: assetsPerShare / 1e18,
     underlyingTokens: [USDD],
     token: sUSDD,
-    // both pots pay the same rate, so only the larger Ethereum deployment is the intrinsic source, as with sky-lending's sUSDS
-    isIntrinsicSource: chain === 'ethereum',
+    // each chain's sUSDD is its own vault with its own pot and share price (not a bridged copy), so each is the intrinsic source for its own token
+    isIntrinsicSource: true,
     url,
   };
 };
