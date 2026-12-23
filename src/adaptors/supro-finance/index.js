@@ -13,6 +13,15 @@ const isValidBlock = (block) =>
   Number.isSafeInteger(block.timestamp) &&
   block.timestamp > 0;
 
+// Some BSC nodes prune historical state. Retry RPC failures at the same block.
+const readHistorical = (read) =>
+  sdk.chains.rpc.withRetry(read, {
+    shouldRetry: (error) => error.isRpcFailure === true,
+  });
+
+const isValid = (api) =>
+  api.call({ target: vault, abi: 'bool:isTotalAssetsValid' });
+
 const getPps = async (api) => {
   const assets = await api.call({
     target: vault,
@@ -52,18 +61,17 @@ const apy = async () => {
 
   const current = new sdk.ChainApi({ chain, block: head.block });
   const previous = new sdk.ChainApi({ chain, block: past.block });
-  const valid = await Promise.all(
-    [current, previous].map((api) =>
-      api.call({ target: vault, abi: 'bool:isTotalAssetsValid' })
-    )
-  );
-  if (!valid.every((value) => value === true))
+  const [currentValid, pastValid] = await Promise.all([
+    isValid(current),
+    readHistorical(() => isValid(previous)),
+  ]);
+  if (currentValid !== true || pastValid !== true)
     return withhold('invalid current or historical valuation');
 
   const [assets, pricePerShare, pastPps] = await Promise.all([
     current.call({ target: vault, abi: 'uint256:totalAssets' }),
     getPps(current),
-    getPps(previous),
+    readHistorical(() => getPps(previous)),
   ]);
   if (![pricePerShare, pastPps].every((pps) => Number.isFinite(pps) && pps > 0))
     return withhold('invalid current or historical PPS');
