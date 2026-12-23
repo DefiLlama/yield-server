@@ -25,7 +25,11 @@ const getApy = async () => {
       rewardTokens: p.krewardMints,
       tvlUsd: Number(p.totalValueLocked),
       url: `https://app.kamino.finance/liquidity/${p.strategy}`,
-      apyBase: Number(p.kaminoApy.vault.apy24h) * 100,
+      // Kamino's apy24h compounds the last 24h fee yield, so one big fee day
+      // becomes an impossible APY (MPLX-SOL, 2026-12-22: a ~2.4% day
+      // compounded to 566,755%). Publish the 24h fee APR instead, matching
+      // DefiLlama's other fee-based pools (see dedust #3398).
+      apyBase: Number(p.kaminoApy.vault.apr24h) * 100,
       apyBase7d: Number(p.kaminoApy.vault.apy7d) * 100,
       apyReward:
         p.kaminoApy.kamino.reduce(
