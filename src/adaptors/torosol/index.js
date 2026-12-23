@@ -40,78 +40,118 @@ const rpc = async (method, params) => {
   throw lastErr;
 };
 
-const stakePoolUpdateTimes = async () => {
-  const sigs = await rpc('getSignaturesForAddress', [
-    STAKE_POOL,
-    { limit: 50, commitment: 'finalized' },
+const successfulUpdate = async (row) => {
+  if (!row || row.err) return null;
+  const tx = await rpc('getTransaction', [
+    row.signature,
+    {
+      encoding: 'jsonParsed',
+      commitment: 'finalized',
+      maxSupportedTransactionVersion: 1,
+    },
   ]);
-  const updates = [];
-  for (const row of sigs || []) {
-    const tx = await rpc('getTransaction', [
-      row.signature,
-      {
-        encoding: 'jsonParsed',
-        commitment: 'finalized',
-        maxSupportedTransactionVersion: 1,
-      },
-    ]);
-    const logs = tx?.meta?.logMessages || [];
-    if (logs.some((line) => line.includes('Instruction: UpdateStakePoolBalance'))) {
-      if (!row.blockTime) {
-        throw new Error(`UpdateStakePoolBalance ${row.signature} missing blockTime`);
-      }
-      updates.push({
-        slot: row.slot,
-        blockTime: row.blockTime,
-        signature: row.signature,
-      });
-      if (updates.length === 2) break;
-    }
+  if (!tx || tx?.meta?.err) return null;
+  const logs = tx?.meta?.logMessages || [];
+  if (!logs.some((line) => line.includes('Instruction: UpdateStakePoolBalance'))) {
+    return null;
   }
-  if (updates.length < 2) {
+  const blockTime = row.blockTime || tx.blockTime;
+  if (!blockTime) {
+    throw new Error(`UpdateStakePoolBalance ${row.signature} missing blockTime`);
+  }
+  return {
+    slot: row.slot,
+    blockTime,
+    signature: row.signature,
+  };
+};
+
+// lastEpoch* is snapshotted on the first UpdateStakePoolBalance of lastUpdateEpoch.
+// The matching window is that update versus the previous epoch-boundary update,
+// not merely the latest two stake-pool signatures.
+const stakePoolEpochWindow = async (lastUpdateEpoch) => {
+  const epochInfo = await rpc('getEpochInfo', [{ commitment: 'finalized' }]);
+  const slotsInEpoch = Number(epochInfo.slotsInEpoch);
+  const currentEpoch = Number(epochInfo.epoch);
+  const epochStart =
+    Number(epochInfo.absoluteSlot) -
+    Number(epochInfo.slotIndex) -
+    (currentEpoch - Number(lastUpdateEpoch)) * slotsInEpoch;
+  if (!(slotsInEpoch > 0) || !(epochStart > 0)) {
+    throw new Error('toroSOL epoch schedule unavailable; refusing to fabricate APY window');
+  }
+
+  let before;
+  let currentUpdate = null;
+  let previousUpdate = null;
+  for (let page = 0; page < 8 && !(currentUpdate && previousUpdate); page++) {
+    const opts = { limit: 50, commitment: 'finalized' };
+    if (before) opts.before = before;
+    const sigs = await rpc('getSignaturesForAddress', [STAKE_POOL, opts]);
+    if (!sigs || sigs.length === 0) break;
+    for (const row of sigs) {
+      before = row.signature;
+      const update = await successfulUpdate(row);
+      if (!update) continue;
+      if (!currentUpdate && update.slot >= epochStart) {
+        currentUpdate = update;
+        continue;
+      }
+      if (currentUpdate && update.slot < epochStart) {
+        previousUpdate = update;
+        break;
+      }
+    }
+    if (sigs.length < 50) break;
+  }
+  if (!currentUpdate || !previousUpdate) {
     throw new Error(
-      'toroSOL historical UpdateStakePoolBalance points missing; refusing to fabricate APY'
+      'toroSOL epoch-aligned UpdateStakePoolBalance points missing; refusing to fabricate APY'
     );
   }
-  return updates;
+  return { currentUpdate, previousUpdate, epochStart, lastUpdateEpoch: Number(lastUpdateEpoch) };
 };
 
 const apy = async () => {
-  const [stakePool, priceRes, mintSupply, updates] = await Promise.all([
-    getStakePoolInfo(STAKE_POOL),
+  const rpcUrl = rpcUrls()[0];
+  const stakePool = await getStakePoolInfo(STAKE_POOL, rpcUrl);
+  const [priceRes, mintSupply, window] = await Promise.all([
     axios.get(getPriceApiUrl(`/prices/current/${solKey}`)),
     rpc('getTokenSupply', [TOROSOL_MINT, { commitment: 'finalized' }]),
-    stakePoolUpdateTimes(),
+    stakePoolEpochWindow(stakePool.lastUpdateEpoch),
   ]);
 
   const solPrice = priceRes.data.coins[solKey]?.price;
   if (!solPrice) throw new Error('Unable to fetch SOL price');
 
-  const mintAmount = Number(mintSupply?.value?.amount);
-  if (!Number.isFinite(mintAmount) || mintAmount !== stakePool.poolTokenSupply) {
+  const mintAmount = BigInt(mintSupply?.value?.amount);
+  const poolTokenSupply = BigInt(stakePool.poolTokenSupply);
+  if (mintAmount !== poolTokenSupply) {
     throw new Error(
-      `toroSOL mint supply ${mintAmount} does not match poolTokenSupply ${stakePool.poolTokenSupply}`
+      `toroSOL mint supply ${mintAmount} does not match poolTokenSupply ${poolTokenSupply}`
     );
   }
 
-  const rNow = stakePool.totalLamports;
-  const sNow = stakePool.poolTokenSupply;
-  const rThen = stakePool.lastEpochTotalLamports;
-  const sThen = stakePool.lastEpochPoolTokenSupply;
-  if (!rNow || !sNow || !rThen || !sThen) {
+  const rNow = BigInt(stakePool.totalLamports);
+  const sNow = poolTokenSupply;
+  const rThen = BigInt(stakePool.lastEpochTotalLamports);
+  const sThen = BigInt(stakePool.lastEpochPoolTokenSupply);
+  if (rNow <= 0n || sNow <= 0n || rThen <= 0n || sThen <= 0n) {
     throw new Error('toroSOL stake pool missing current or last-epoch reserve/supply');
   }
 
-  const tNow = updates[0].blockTime;
-  const tThen = updates[1].blockTime;
+  const tNow = window.currentUpdate.blockTime;
+  const tThen = window.previousUpdate.blockTime;
   const days = (tNow - tThen) / 86400;
   if (!(days > 0)) {
-    throw new Error('toroSOL UpdateStakePoolBalance timestamps are not ordered');
+    throw new Error('toroSOL epoch-aligned UpdateStakePoolBalance timestamps are not ordered');
   }
 
   // User formula: APY = ((R_now/S_now)/(R_then/S_then))^(365/days) - 1
   // R/S already includes epoch reward accrual, supply burns, and backing changes.
-  const apyBase = (((rNow / sNow) / (rThen / sThen)) ** (365 / days) - 1) * 100;
+  const rsNow = Number(rNow) / Number(sNow);
+  const rsThen = Number(rThen) / Number(sThen);
+  const apyBase = ((rsNow / rsThen) ** (365 / days) - 1) * 100;
   if (!Number.isFinite(apyBase)) {
     throw new Error('toroSOL APY is not finite');
   }
@@ -119,6 +159,11 @@ const apy = async () => {
   const pricePerShare = solanaLstPricePerShare(stakePool);
   const thenUtc = new Date(tThen * 1000).toISOString();
   const nowUtc = new Date(tNow * 1000).toISOString();
+  const fee = stakePool.epochFee;
+  const feeText =
+    fee && Number(fee.denominator) > 0
+      ? `epoch fee ${fee.numerator}/${fee.denominator}`
+      : 'epoch fee unavailable';
 
   return [
     {
@@ -131,7 +176,7 @@ const apy = async () => {
       ...(pricePerShare > 0 && { pricePerShare }),
       underlyingTokens: [SOL],
       token: TOROSOL_MINT,
-      poolMeta: `SPL stake pool R/S ${thenUtc} to ${nowUtc}; epoch fee 0`,
+      poolMeta: `SPL stake pool R/S ${thenUtc} to ${nowUtc}; lastUpdateEpoch ${window.lastUpdateEpoch}; ${feeText}; ${window.previousUpdate.signature} -> ${window.currentUpdate.signature}`,
       isIntrinsicSource: true,
     },
   ];
