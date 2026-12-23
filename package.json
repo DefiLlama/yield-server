@@ -27,7 +27,7 @@
     "@ton/ton": "14.0.0",
     "@types/jest": "^28.1.6",
     "aws-sdk": "^2.1389.0",
-    "axios": "^1.7.2",
+    "axios": "^1.22.0",
     "bignumber.js": "^9.1.1",
     "date-fns": "^2.23.0",
     "dotenv": "^10.0.0",
