@@ -574,6 +574,7 @@ const excludedProtocols = [
   { id: '5726', slug: 'affluent' },
   { id: '5742', slug: 'bex' },
   { id: '7065', slug: 'sherpa' },
+  { id: '2038', slug: 'lista-cdp' }, // cdp closed: borrow blacklisted/inactive for every collateral, deposits whitelist-only (whitelistMode=1), checked 2026-12-23
 ];
 
 const excludeAdaptors = excludedProtocols.map((protocol) => protocol.slug);
