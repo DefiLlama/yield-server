@@ -1,12 +1,13 @@
 const axios = require('axios');
+const { StakePoolLayout } = require('@solana/spl-stake-pool');
 const {
-  getStakePoolInfo,
   getPriceApiUrl,
   solanaLstPricePerShare,
 } = require('../utils');
 
 const TOROSOL_MINT = 'Gmd2K22WVRjhMH7eFfAWNa2y782zKSgHcgd8Gd457Mzt';
 const STAKE_POOL = '3X1zrKG6mkWPrbKNuBckNEwUKeQkEB3FEcbSAUdzzAfp';
+const STAKE_POOL_PROGRAM = 'SP12tWFxD9oJsVWNavTTBZvMbA6gkAmxtVgxdqvyvhY';
 const SOL = 'So11111111111111111111111111111111111111112';
 const solKey = `solana:${SOL}`;
 
@@ -40,6 +41,24 @@ const rpc = async (method, params) => {
   throw lastErr;
 };
 
+const accountKey = (key) => (typeof key === 'string' ? key : key?.pubkey);
+
+const instructionInvokesPoolUpdate = (ix, accountKeys) => {
+  const programId = ix.programId || accountKeys[ix.programIdIndex];
+  if (programId !== STAKE_POOL_PROGRAM) return false;
+  const accounts = ix.accounts || (ix.accountsIndexes || []).map((i) => accountKeys[i]);
+  return accounts.map(accountKey).includes(STAKE_POOL);
+};
+
+const txInvokesPoolUpdate = (tx) => {
+  const accountKeys = (tx?.transaction?.message?.accountKeys || []).map(accountKey);
+  const instructions = [
+    ...(tx?.transaction?.message?.instructions || []),
+    ...((tx?.meta?.innerInstructions || []).flatMap((group) => group.instructions || [])),
+  ];
+  return instructions.some((ix) => instructionInvokesPoolUpdate(ix, accountKeys));
+};
+
 const successfulUpdate = async (row) => {
   if (!row || row.err) return null;
   const tx = await rpc('getTransaction', [
@@ -51,6 +70,7 @@ const successfulUpdate = async (row) => {
     },
   ]);
   if (!tx || tx?.meta?.err) return null;
+  if (!txInvokesPoolUpdate(tx)) return null;
   const logs = tx?.meta?.logMessages || [];
   if (!logs.some((line) => line.includes('Instruction: UpdateStakePoolBalance'))) {
     return null;
@@ -63,6 +83,41 @@ const successfulUpdate = async (row) => {
     slot: row.slot,
     blockTime,
     signature: row.signature,
+  };
+};
+
+const decodeAccount = (entry) => {
+  if (!entry || !entry.data) return null;
+  const raw = Array.isArray(entry.data) ? entry.data[0] : entry.data;
+  return Buffer.from(raw, 'base64');
+};
+
+const readPoolMintSnapshot = async () => {
+  const snap = await rpc('getMultipleAccounts', [
+    [STAKE_POOL, TOROSOL_MINT],
+    { encoding: 'base64', commitment: 'finalized' },
+  ]);
+  const poolBuf = decodeAccount(snap?.value?.[0]);
+  const mintBuf = decodeAccount(snap?.value?.[1]);
+  if (!poolBuf || !mintBuf) {
+    throw new Error('toroSOL pool or mint account missing from finalized snapshot');
+  }
+  const stakePool = StakePoolLayout.decode(poolBuf);
+  const mintAmount = mintBuf.readBigUInt64LE(36);
+  const totalLamports = BigInt(stakePool.totalLamports.toString());
+  const poolTokenSupply = BigInt(stakePool.poolTokenSupply.toString());
+  return {
+    slot: snap.context?.slot,
+    stakePool: {
+      totalLamports,
+      poolTokenSupply,
+      lastEpochTotalLamports: BigInt(stakePool.lastEpochTotalLamports.toString()),
+      lastEpochPoolTokenSupply: BigInt(stakePool.lastEpochPoolTokenSupply.toString()),
+      lastUpdateEpoch: BigInt(stakePool.lastUpdateEpoch.toString()),
+      epochFee: stakePool.epochFee,
+      tvlSol: Number(totalLamports) / 1e9,
+    },
+    mintAmount,
   };
 };
 
@@ -113,22 +168,21 @@ const stakePoolEpochWindow = async (lastUpdateEpoch) => {
 };
 
 const apy = async () => {
-  const rpcUrl = rpcUrls()[0];
-  const stakePool = await getStakePoolInfo(STAKE_POOL, rpcUrl);
-  const [priceRes, mintSupply, window] = await Promise.all([
+  const snapshot = await readPoolMintSnapshot();
+  const stakePool = snapshot.stakePool;
+  const [priceRes, window] = await Promise.all([
     axios.get(getPriceApiUrl(`/prices/current/${solKey}`)),
-    rpc('getTokenSupply', [TOROSOL_MINT, { commitment: 'finalized' }]),
     stakePoolEpochWindow(stakePool.lastUpdateEpoch),
   ]);
 
   const solPrice = priceRes.data.coins[solKey]?.price;
   if (!solPrice) throw new Error('Unable to fetch SOL price');
 
-  const mintAmount = BigInt(mintSupply?.value?.amount);
+  const mintAmount = snapshot.mintAmount;
   const poolTokenSupply = BigInt(stakePool.poolTokenSupply);
   if (mintAmount !== poolTokenSupply) {
     throw new Error(
-      `toroSOL mint supply ${mintAmount} does not match poolTokenSupply ${poolTokenSupply}`
+      `toroSOL mint supply ${mintAmount} does not match poolTokenSupply ${poolTokenSupply} at slot ${snapshot.slot}`
     );
   }
 
@@ -145,6 +199,9 @@ const apy = async () => {
   const days = (tNow - tThen) / 86400;
   if (!(days > 0)) {
     throw new Error('toroSOL epoch-aligned UpdateStakePoolBalance timestamps are not ordered');
+  }
+  if (window.currentUpdate.slot < window.epochStart || window.previousUpdate.slot >= window.epochStart) {
+    throw new Error('toroSOL APY window is not epoch-aligned; refusing same-epoch annualization');
   }
 
   // User formula: APY = ((R_now/S_now)/(R_then/S_then))^(365/days) - 1
