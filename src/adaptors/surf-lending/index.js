@@ -1,19 +1,30 @@
 const utils = require('../utils');
 
-// Retry one incomplete snapshot. Never combine rows from separate reads.
+// Allow five minutes for the one-minute CDN window, transport and clock skew.
+const MAX_SNAPSHOT_AGE_MS = 5 * 60 * 1000;
+
+// Retry once without mixing rows from separate reads.
 async function readMarkets() {
   for (let attempt = 0; attempt < 2; attempt++) {
-    const { poolInfos, complete, unavailablePools, stalePools } =
-      await utils.getData('https://surflending.org/api/getAllPoolInfos');
+    if (attempt) await new Promise(resolve => setTimeout(resolve, 3000));
+    let snapshot;
+    try {
+      snapshot = await utils.getData('https://surflending.org/api/getAllPoolInfos');
+    } catch (error) {
+      if (attempt) throw error;
+      continue;
+    }
+    const { poolInfos, complete, unavailablePools, stalePools, generatedAt } = snapshot || {};
+    const age = Date.now() - generatedAt;
     if (
+      Number.isSafeInteger(generatedAt) && age >= -60000 && age <= MAX_SNAPSHOT_AGE_MS &&
       complete === true &&
       Array.isArray(unavailablePools) && !unavailablePools.length &&
       Array.isArray(stalePools) && !stalePools.length &&
       poolInfos && Object.keys(poolInfos).length
     ) return poolInfos;
-    if (!attempt) await new Promise(resolve => setTimeout(resolve, 3000));
   }
-  throw new Error('Surf Lending: incomplete market data');
+  throw new Error('Surf Lending: incomplete or expired market data');
 }
 
 const axios = require('axios');
@@ -47,7 +58,7 @@ const apy = async () => {
   const [poolInfos, { poolIds }, { coins }, { data }] = await Promise.all([
     readMarkets(),
     utils.getData('https://surflending.org/api/getPoolIds'),
-    utils.getData(utils.getPriceApiUrl('/prices/current/coingecko:cardano')),
+    utils.getPriceApiData('/prices/current/coingecko:cardano'),
     axios.post('https://api.koios.rest/api/v1/address_utxos', {
       _addresses: markets.map(m => m.address),
       _extended: true,
