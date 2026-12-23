@@ -65,6 +65,14 @@ const buildChainPools = async (displayChain, vaultMap, timestamp) => {
     safeMulti({ abi: CONVERT_ABI, calls: callsConv, ...opts(block1d) }),
     safeMulti({ abi: CONVERT_ABI, calls: callsConv, ...opts(block7d) }),
   ]);
+  // Paused v1 vaults can't be withdrawn from; their totalAssets is just what a
+  // multisig strategy last reported, and Concrete's own API shows them at 0.
+  // Not wrapped in safeMulti: if this read fails we'd publish paused vaults.
+  const paused = await sdk.api.abi.multiCall({
+    abi: 'bool:paused',
+    calls,
+    ...opts(blockNow),
+  });
 
   const underlyings = [
     ...new Set(
@@ -83,7 +91,7 @@ const buildChainPools = async (displayChain, vaultMap, timestamp) => {
   return vaults
     .map((v, i) => {
       const underlying = assets.output[i]?.output?.toLowerCase();
-      if (!underlying) return null;
+      if (!underlying || paused.output[i]?.output === true) return null;
 
       const priceInfo = prices[`${chain}:${underlying}`];
       if (!priceInfo) return null;
