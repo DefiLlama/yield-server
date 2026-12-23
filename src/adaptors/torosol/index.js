@@ -148,11 +148,15 @@ const stakePoolEpochWindow = async (lastUpdateEpoch) => {
       before = row.signature;
       const update = await successfulUpdate(row);
       if (!update) continue;
-      if (!currentUpdate && update.slot >= epochStart) {
-        currentUpdate = update;
+      if (!currentUpdate) {
+        if (update.slot >= epochStart && update.slot < epochStart + slotsInEpoch) {
+          currentUpdate = update;
+        }
         continue;
       }
-      if (currentUpdate && update.slot < epochStart) {
+      // Previous point is the latest successful update before lastUpdateEpoch.
+      // A skipped epoch is allowed: lastEpoch* still snapshots that earlier update.
+      if (update.slot < epochStart) {
         previousUpdate = update;
         break;
       }
@@ -164,7 +168,17 @@ const stakePoolEpochWindow = async (lastUpdateEpoch) => {
       'toroSOL epoch-aligned UpdateStakePoolBalance points missing; refusing to fabricate APY'
     );
   }
-  return { currentUpdate, previousUpdate, epochStart, lastUpdateEpoch: Number(lastUpdateEpoch) };
+  const epochsBack =
+    Math.floor((epochStart - 1 - previousUpdate.slot) / slotsInEpoch) + 1;
+  const previousEpoch = Number(lastUpdateEpoch) - epochsBack;
+  return {
+    currentUpdate,
+    previousUpdate,
+    epochStart,
+    lastUpdateEpoch: Number(lastUpdateEpoch),
+    previousEpoch,
+    skippedEpochs: Math.max(0, Number(lastUpdateEpoch) - previousEpoch - 1),
+  };
 };
 
 const apy = async () => {
@@ -233,7 +247,7 @@ const apy = async () => {
       ...(pricePerShare > 0 && { pricePerShare }),
       underlyingTokens: [SOL],
       token: TOROSOL_MINT,
-      poolMeta: `SPL stake pool R/S ${thenUtc} to ${nowUtc}; lastUpdateEpoch ${window.lastUpdateEpoch}; ${feeText}; ${window.previousUpdate.signature} -> ${window.currentUpdate.signature}`,
+      poolMeta: `SPL stake pool R/S ${thenUtc} to ${nowUtc}; lastUpdateEpoch ${window.lastUpdateEpoch}; previousUpdateEpoch ${window.previousEpoch}; skippedEpochs ${window.skippedEpochs}; ${feeText}; ${window.previousUpdate.signature} -> ${window.currentUpdate.signature}`,
       isIntrinsicSource: true,
     },
   ];
