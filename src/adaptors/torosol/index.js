@@ -1,4 +1,5 @@
 const axios = require('axios');
+const bs58 = require('bs58');
 const { StakePoolLayout } = require('@solana/spl-stake-pool');
 const {
   getPriceApiUrl,
@@ -43,11 +44,36 @@ const rpc = async (method, params) => {
 
 const accountKey = (key) => (typeof key === 'string' ? key : key?.pubkey);
 
+const UPDATE_STAKE_POOL_BALANCE = 7;
+
+const decodeIxData = (data) => {
+  if (!data) return null;
+  if (Buffer.isBuffer(data)) return data;
+  if (data instanceof Uint8Array) return Buffer.from(data);
+  if (Array.isArray(data) && data.every((n) => Number.isInteger(n))) {
+    return Buffer.from(data);
+  }
+  if (typeof data !== 'string') return null;
+  try {
+    return Buffer.from(bs58.decode(data));
+  } catch (_) {
+    try {
+      return Buffer.from(data, 'base64');
+    } catch (__) {
+      return null;
+    }
+  }
+};
+
 const instructionInvokesPoolUpdate = (ix, accountKeys) => {
-  const programId = ix.programId || accountKeys[ix.programIdIndex];
+  const programId = accountKey(ix.programId) || accountKeys[ix.programIdIndex];
   if (programId !== STAKE_POOL_PROGRAM) return false;
   const accounts = ix.accounts || (ix.accountsIndexes || []).map((i) => accountKeys[i]);
-  return accounts.map(accountKey).includes(STAKE_POOL);
+  const keys = accounts.map(accountKey);
+  // UpdateStakePoolBalance designates the stake pool as instruction account 0.
+  if (keys[0] !== STAKE_POOL) return false;
+  const raw = decodeIxData(ix.data);
+  return Boolean(raw && raw.length >= 1 && raw[0] === UPDATE_STAKE_POOL_BALANCE);
 };
 
 const txInvokesPoolUpdate = (tx) => {
@@ -124,7 +150,7 @@ const readPoolMintSnapshot = async () => {
 // lastEpoch* is snapshotted on the first UpdateStakePoolBalance of lastUpdateEpoch.
 // The matching window is that update versus the previous epoch-boundary update,
 // not merely the latest two stake-pool signatures.
-const stakePoolEpochWindow = async (lastUpdateEpoch) => {
+const stakePoolEpochWindow = async (lastUpdateEpoch, snapshotSlot) => {
   const epochInfo = await rpc('getEpochInfo', [{ commitment: 'finalized' }]);
   const slotsInEpoch = Number(epochInfo.slotsInEpoch);
   const currentEpoch = Number(epochInfo.epoch);
@@ -148,6 +174,7 @@ const stakePoolEpochWindow = async (lastUpdateEpoch) => {
       before = row.signature;
       const update = await successfulUpdate(row);
       if (!update) continue;
+      if (snapshotSlot && update.slot > snapshotSlot) continue;
       if (!currentUpdate) {
         if (update.slot >= epochStart && update.slot < epochStart + slotsInEpoch) {
           currentUpdate = update;
@@ -186,7 +213,7 @@ const apy = async () => {
   const stakePool = snapshot.stakePool;
   const [priceRes, window] = await Promise.all([
     axios.get(getPriceApiUrl(`/prices/current/${solKey}`)),
-    stakePoolEpochWindow(stakePool.lastUpdateEpoch),
+    stakePoolEpochWindow(stakePool.lastUpdateEpoch, snapshot.slot),
   ]);
 
   const solPrice = priceRes.data.coins[solKey]?.price;
