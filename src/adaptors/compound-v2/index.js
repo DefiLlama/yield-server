@@ -230,14 +230,14 @@ const main = async () => {
       apyReward,
       underlyingTokens: [token],
       rewardTokens: [apyReward ? PROTOCOL_TOKEN.address : null].filter(Boolean),
+      totalSupplyUsd,
+      totalBorrowUsd,
       frozen: isPaused[i] === true,
     };
     if (isPaused[i] === false) {
       poolReturned = {
         ...poolReturned,
         // borrow fields
-        totalSupplyUsd,
-        totalBorrowUsd,
         availableBorrowUsd,
         borrowable: isBorrowPaused[i] === false,
         apyBaseBorrow,
