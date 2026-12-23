@@ -4,6 +4,7 @@ const API_URL =
   'https://api-v3.raydium.io/pools/info/list?poolType=all&poolSortField=liquidity&sortType=desc&pageSize=1000&page=';
 const MAX_PAGES = 200;
 const MIN_TVL_USD = 10_000;
+const MAX_PRICE_DIVERGENCE = 2;
 
 // raydium's tvl values a mint coins.llama.fi can't price at the pool's own
 // price, so a pool holding ~all of a fresh mint's supply against 40k USDC
@@ -17,7 +18,14 @@ const tvlUsd = (pool, prices) => {
   const priceA = priceOf(pool.mintA);
   const priceB = priceOf(pool.mintB);
   if (priceA === undefined && priceB === undefined) return 0;
-  if (priceA !== undefined && priceB !== undefined) return pool.tvl;
+  // raydium prices each side at its own mint price, which goes stale on idle
+  // pools: USD1-WLFI (7riviMqV, 2026-12-23) holds 40M WLFI at raydium's
+  // $0.112 against a $0.0065 market and reports $4.5M for ~$0.27M. past 2x
+  // the coins.llama.fi value, take that value instead
+  if (priceA !== undefined && priceB !== undefined) {
+    const tvl = pool.mintAmountA * priceA + pool.mintAmountB * priceB;
+    return pool.tvl > MAX_PRICE_DIVERGENCE * tvl ? tvl : pool.tvl;
+  }
   const [priced, unpriced] =
     priceA === undefined
       ? [pool.mintAmountB * priceB, pool.mintAmountA * pool.price * priceB]
