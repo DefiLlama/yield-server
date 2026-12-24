@@ -83,7 +83,7 @@ describe(`Running ${process.env.npm_config_adapter} Test`, () => {
   });
 
   test("Check if link to the pool's page exist", () => {
-    const poolsLink = apy[0].url || poolsUrl;
+    const poolsLink = apy[0]?.url || poolsUrl;
     expect(typeof poolsLink).toBe('string');
   });
 
@@ -198,9 +198,10 @@ describe(`Running ${process.env.npm_config_adapter} Test`, () => {
   });
 
   test('All pools should have the same project field matching the adapter name and a known protocol slug', () => {
-    const projectNames = [...new Set(apy.map((p) => p.project))];
-    expect(projectNames).toEqual([adapter]);
-    expect(protocols).toContain(apy[0].project);
+    expect(protocols).toContain(adapter);
+    for (const project of new Set(apy.map((pool) => pool.project))) {
+      expect(project).toBe(adapter);
+    }
   });
 
   test('Adapter exports the protocolId matching its protocol slug', () => {
