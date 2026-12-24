@@ -4,6 +4,7 @@ const utils = require('../adaptors/utils');
 const { redactKey } = require('../utils/llamaApi');
 const AppError = require('../utils/appError');
 const exclude = require('../utils/exclude');
+const { isPoolTvlWithinInsertBounds } = require('../utils/tvlInsertBounds');
 const { derivePoolId } = require('../utils/poolId');
 const { findTvlDominanceOutliers } = require('../utils/tvlDominance');
 const { sendMessage } = require('../utils/discordWebhook');
@@ -128,16 +129,27 @@ const main = async (body) => {
     availableBorrowUsd: strToNum(p.availableBorrowUsd),
   }));
 
+  const config = await getConfigProject(body.adaptor);
+  const mapping = {};
+  for (const c of config) {
+    mapping[c.pool] = c.config_id;
+  }
+
+  const dataInitial = await getYieldProject(body.adaptor);
+  const visibleConfigIds = new Set(dataInitial.map((p) => p.configID));
+
   const getTvlForLowerBound = (p) =>
     isLendingProject && p.tvlUsd >= 0 && Number.isFinite(p.totalSupplyUsd)
       ? Math.max(p.tvlUsd, p.totalSupplyUsd)
       : p.tvlUsd;
 
   // Filter tvl to be within DB boundaries.
-  data = data.filter(
-    (p) =>
-      getTvlForLowerBound(p) >= exclude.boundaries.tvlUsdDB.lb &&
-      p.tvlUsd <= exclude.boundaries.tvlUsdDB.ub
+  data = data.filter((p) =>
+    isPoolTvlWithinInsertBounds({
+      tvlUsd: p.tvlUsd,
+      lowerBoundTvlUsd: getTvlForLowerBound(p),
+      wasVisibleLastRun: visibleConfigIds.has(mapping[p.pool]),
+    })
   );
 
   const dominance = findTvlDominanceOutliers({
@@ -197,9 +209,13 @@ const main = async (body) => {
     apy: p.apy < 0 ? 0 : p.apy,
     apyBase:
       protocolConfig[body.adaptor]?.category === 'Options' ||
-      ['mellow-protocol', 'sommelier', 'abracadabra', 'resolv', 'gami-labs'].includes(
-        body.adaptor
-      )
+      [
+        'mellow-protocol',
+        'sommelier',
+        'abracadabra',
+        'resolv',
+        'gami-labs',
+      ].includes(body.adaptor)
         ? p.apyBase
         : p.apyBase < 0
         ? 0
@@ -251,14 +267,6 @@ const main = async (body) => {
         : p.chain,
   }));
   console.log(data.length);
-
-  // for PK, FK, read data from config table
-  const config = await getConfigProject(body.adaptor);
-  const mapping = {};
-  for (const c of config) {
-    // the pool fields are used to map to the config_id values from the config table
-    mapping[c.pool] = c.config_id;
-  }
 
   // we round numerical fields to 5 decimals after the comma
   const precision = 5;
@@ -355,9 +363,6 @@ const main = async (body) => {
   // - has increased >10x since the last hourly update
   // - and has been updated in the last 5 hours
   // -> block update
-
-  // load last entries for each pool for this sepcific adapter
-  const dataInitial = await getYieldProject(body.adaptor);
 
   const dataDB = [];
   const nHours = 5;
