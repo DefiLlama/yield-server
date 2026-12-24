@@ -14,6 +14,9 @@ const config = {
   optimism: {
     auditor: "0xaEb62e6F27BC103702E7BC879AE98bceA56f027E",
   },
+  base: {
+    auditor: "0x0Aeb0BCB919858C0a4dceC3EeD879985034A597c",
+  },
 };
 const url = "https://app.exact.ly";
 const INTERVAL = 86_400 * 7 * 4;
@@ -242,15 +245,16 @@ const apy = async () =>
           }
 
           /** @type {Pool} */
-          const floating = Number.isFinite(apr) &&
-            Number.isFinite(borrowAPR) && {
+          const floating =
+            Number.isFinite(apr) && {
               ...poolMetadata,
               pool: `${market}-${chain}`.toLowerCase(),
               routeGroupKey: debtRouteGroupKey,
               underlyingStateKey: debtRouteGroupKey,
               poolMeta: "Variable Rate",
               apyBase: aprToApy(apr),
-              apyBaseBorrow: aprToApy(borrowAPR),
+              // Exclude apyBaseBorrow if nobody is borrowing
+              ...(Number.isFinite(borrowAPR) && { apyBaseBorrow: aprToApy(borrowAPR) }),
               borrowToken: assets[i],
               borrowable: floatingAvailableBorrowUsd > 0,
               ltv: 0,
