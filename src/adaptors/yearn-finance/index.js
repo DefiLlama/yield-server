@@ -193,7 +193,10 @@ const getApy = async () => {
     .concat(await styfiPools)
     .filter((p) => utils.keepFinite(p))
     // old usdc vault
-    .filter((p) => p.pool !== '0x5f18C75AbDAe578b483E5F43f12a39cF75b973a9');
+    .filter((p) => p.pool !== '0x5f18C75AbDAe578b483E5F43f12a39cF75b973a9')
+    // yBOLD: its share price is always 1, the yield goes to Staked yBOLD (ysyBOLD),
+    // listed separately and holding nearly all of the yBOLD supply
+    .filter((p) => p.pool !== '0x9F4330700a36B29952869fac9b33f45EEdd8A3d8');
 
   return addMerklRewardApy(pools, 'yearn');
 };
