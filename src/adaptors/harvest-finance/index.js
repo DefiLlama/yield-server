@@ -1,4 +1,5 @@
 const axios = require('axios');
+const sdk = require('@defillama/sdk');
 
 const utils = require('../utils');
 // no longer needed, see note below
@@ -8,6 +9,11 @@ const poolsUrl =
   'https://api.harvest.finance/pools?key=41e90ced-d559-4433-b390-af424fdc76d6';
 const statsUrl =
   'https://api.harvest.finance/token-stats?key=41e90ced-d559-4433-b390-af424fdc76d6';
+const harvestFusdcBase = '0x904af90069d4485617d795bcefb2e31e47e259cf';
+const apyWindowDays = 7;
+const apyWindowSeconds = apyWindowDays * 24 * 60 * 60;
+const pricePerFullShareAbi =
+  'function getPricePerFullShare() view returns (uint256)';
 const chains = {
   eth: 'ethereum',
   matic: 'polygon',
@@ -44,13 +50,41 @@ function aggregateRewardApys(farm, poolsResponse) {
   return Number(rewardApy) > 0 ? Number(rewardApy) : null;
 }
 
-async function apy() {
+async function getRealisedApy7d(timestamp) {
+  try {
+    const [blockNow, block7d] = await utils.getBlocksByTime(
+      [timestamp, timestamp - apyWindowSeconds],
+      'base'
+    );
+    const [now, past] = await Promise.all(
+      [blockNow, block7d].map((block) =>
+        sdk.api.abi.call({
+          abi: pricePerFullShareAbi,
+          target: harvestFusdcBase,
+          chain: 'base',
+          block,
+        })
+      )
+    );
+    const ratio = Number(now.output) / Number(past.output);
+    const apy = (ratio ** (365 / apyWindowDays) - 1) * 100;
+    return Number.isFinite(apy) && apy > -100 ? apy : null;
+  } catch (error) {
+    console.error('harvest-finance: realised 7d apy unavailable:', error);
+    return null;
+  }
+}
+
+async function apy(timestamp) {
   let allVaults = [];
   let specialVaults = [];
 
   const farmsResponse = (await axios.get(farmsUrl)).data;
   const poolsResponse = (await axios.get(poolsUrl)).data;
   const statsResponse = (await axios.get(statsUrl)).data;
+  const realisedFusdcApy7d = await getRealisedApy7d(
+    timestamp || Math.floor(Date.now() / 1000)
+  );
 
   let specialVaultIds = ['farm-grain', 'farm-weth'];
   specialVaults = specialVaultIds.map((vaultId) => {
@@ -125,6 +159,13 @@ async function apy() {
   }
 
   allVaults = [...allVaults, ...specialVaults].filter((i) => Boolean(i));
+  const harvestFusdc = allVaults.find(
+    (pool) => pool.pool?.toLowerCase() === harvestFusdcBase
+  );
+  if (harvestFusdc && realisedFusdcApy7d != null) {
+    harvestFusdc.apyBase = realisedFusdcApy7d;
+    harvestFusdc.apyBase7d = realisedFusdcApy7d;
+  }
 
   return (
     allVaults
