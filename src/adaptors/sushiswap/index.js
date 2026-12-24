@@ -66,6 +66,20 @@ const CHEF = {
   },
 };
 
+// utils.tvl values each reserve at the coins.llama.fi price. a v2 pool holds
+// equal value on both sides, so when the reserves disagree with those prices
+// the tvl rests on a price nobody can trade at: base WETH-NORMIE on 2026-12-22
+// held 0.169 WETH and 85.9B NORMIE, priced at $6.9e-5 per NORMIE (the pool
+// said $2.9e-9), so it published $5.9m of tvl. skip those, like uniswap-v3.
+const MAX_PRICE_DIVERGENCE = 10;
+const poolPriceMatchesPrices = (p) => {
+  // one-sided pools are valued from the priced token only
+  if (!p.price0 || !p.price1) return true;
+  const ratio =
+    (Number(p.reserve0) * p.price0) / (Number(p.reserve1) * p.price1);
+  return ratio <= MAX_PRICE_DIVERGENCE && ratio >= 1 / MAX_PRICE_DIVERGENCE;
+};
+
 const secondsPerDay = 60 * 60 * 24;
 const secondsPerBlock = 12;
 const blocksPerDay = secondsPerDay / secondsPerBlock;
@@ -153,7 +167,9 @@ const topLvl = async (chainString, urlExchange, urlRewards, chainId) => {
       )
     ).pairs;
 
-    data = await utils.tvl(data, chainString);
+    data = (await utils.tvl(data, chainString)).filter(
+      poolPriceMatchesPrices
+    );
     data = data.map((p) => utils.apy(p, dataPrior, dataPrior7d, 'v2'));
 
     // with feeTo set, pairs mint 1/6 of the fee growth to the protocol, so lps earn 0.25%
