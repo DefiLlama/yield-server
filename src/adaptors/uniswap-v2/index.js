@@ -25,6 +25,8 @@ const query = gql`
       reserve0
       reserve1
       volumeUSD
+      volumeToken0
+      volumeToken1
       token0 {
         symbol
         id
@@ -42,9 +44,26 @@ const queryPrior = gql`
     pairs (first: 1000 orderBy: trackedReserveETH orderDirection: desc block: {number: <PLACEHOLDER>}) { 
       id 
       volumeUSD 
+      volumeToken0
+      volumeToken1
     }
   }
 `;
+
+// The subgraph's tracked volumeUSD only counts whitelisted tokens, so a swap that moves
+// only the other token — a round trip through the pair — adds no volumeUSD even though
+// the pair keeps the 0.3% swap fee. Averaging both swapped legs in USD recovers the
+// trade size the fee was charged on.
+const swapVolumeUSD = (pool, prior) => {
+  if (!prior) return null;
+  if (pool.price0 === undefined || pool.price1 === undefined) return null;
+  const volumeToken0 = Number(pool.volumeToken0) - Number(prior.volumeToken0);
+  const volumeToken1 = Number(pool.volumeToken1) - Number(prior.volumeToken1);
+  if (!Number.isFinite(volumeToken0) || !Number.isFinite(volumeToken1))
+    return null;
+  if (volumeToken0 < 0 || volumeToken1 < 0) return null;
+  return (volumeToken0 * pool.price0 + volumeToken1 * pool.price1) / 2;
+};
 
 const TRANSIENT_GATEWAY_ERROR =
   /bad indexers|expected value at line 1|indexer not available/i;
@@ -90,8 +109,31 @@ const topLvl = async (
 
   // calculate tvl
   dataNow = await utils.tvl(dataNow, chainString);
+
+  const prior1dById = new Map(dataPrior.map((el) => [el.id, el]));
+  const prior7dById = new Map(dataPrior7d.map((el) => [el.id, el]));
+
   // calculate apy
-  dataNow = dataNow.map((el) => utils.apy(el, dataPrior, dataPrior7d, version));
+  dataNow = dataNow.map((el) => {
+    const pool = utils.apy(el, dataPrior, dataPrior7d, version);
+    const volumeUSD1d = swapVolumeUSD(el, prior1dById.get(el.id));
+    const volumeUSD7d = swapVolumeUSD(el, prior7dById.get(el.id));
+    if (volumeUSD1d === null || volumeUSD7d === null) return pool;
+
+    const feeUSD1d = (volumeUSD1d * Number(pool.feeTier)) / 1e6;
+    const feeUSD7d = (volumeUSD7d * Number(pool.feeTier)) / 1e6;
+    return {
+      ...pool,
+      volumeUSD1d,
+      volumeUSD7d,
+      feeUSD1d,
+      feeUSD7d,
+      feeUSDyear1d: feeUSD1d * 365,
+      feeUSDyear7d: feeUSD7d * 52,
+      apy1d: ((feeUSD1d * 365) / pool.totalValueLockedUSD) * 100,
+      apy7d: ((feeUSD7d * 52) / pool.totalValueLockedUSD) * 100,
+    };
+  });
 
   // with feeTo set, pairs mint 1/6 of the fee growth to the protocol, so lps earn 0.25%
   const { output: feeTo } = await sdk.api.abi.call({
