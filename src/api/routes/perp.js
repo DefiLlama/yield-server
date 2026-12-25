@@ -1,8 +1,7 @@
 const express = require('express');
 const router = express.Router();
-const perp = require('../controllers/perp');
-const sunsetNotice = require('../sunsetNotice');
+const paidRoute = require('../paidRoute');
 
-router.route('/perps').get(sunsetNotice('/api/perpFundingRates'), perp.getPerp);
+router.route('/perps').get(paidRoute('/api/perpFundingRates'));
 
 module.exports = router;
