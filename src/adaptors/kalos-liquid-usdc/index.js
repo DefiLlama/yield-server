@@ -21,7 +21,8 @@ const apy = async () => {
       symbol: 'USDC',
       tvlUsd: (vault.tvl / 1e6) * prices.pricesByAddress[USDC.toLowerCase()],
       apyBase: vault.apyBase,
-      pricePerShare: vault.pricePerShare,
+      // The helper falls back to 18 asset decimals if it can't read them (USDC has 6): leave the 1e12 too small price out.
+      ...(vault.pricePerShare > 0.01 && { pricePerShare: vault.pricePerShare }),
       underlyingTokens: [USDC],
       poolMeta: 'kylUSDC',
       token: KYLUSDC,
