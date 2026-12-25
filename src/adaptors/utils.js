@@ -463,24 +463,7 @@ exports.tvl = async (dataNow, networkString) => {
     )
   );
 
-  // price endpoint seems to break with too many tokens, splitting it to max 50 per request
-  const fetchTokenPrices = async (tokenIds) => {
-    const idList = tokenIds.join(',').replaceAll('/', '');
-    const data = await getPriceApiData(`/prices/current/${idList}`);
-    return data.coins;
-  };
-
-  const priceChunks = [];
-  for (let index = 0; index < idsSet.length; index += 50) {
-    priceChunks.push(idsSet.slice(index, index + 50));
-  }
-  const CONCURRENCY = 5;
-  const prices = {};
-  for (let index = 0; index < priceChunks.length; index += CONCURRENCY) {
-    const batch = priceChunks.slice(index, index + CONCURRENCY);
-    const batchResults = await Promise.all(batch.map(fetchTokenPrices));
-    Object.assign(prices, ...batchResults);
-  }
+  const prices = await getPriceApiCoins(idsSet);
 
   // calc tvl
   for (const el of dataNowCopy) {
