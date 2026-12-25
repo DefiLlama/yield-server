@@ -1,8 +1,7 @@
 const express = require('express');
 const router = express.Router();
-const lsd = require('../controllers/lsd');
-const sunsetNotice = require('../sunsetNotice');
+const paidRoute = require('../paidRoute');
 
-router.route('/lsdRates').get(sunsetNotice('/api/lstRates'), lsd.getLsd);
+router.route('/lsdRates').get(paidRoute('/api/lstRates'));
 
 module.exports = router;
