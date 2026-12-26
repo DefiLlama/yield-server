@@ -75,13 +75,52 @@ const getLpFeeShares = async (poolIds) => {
   });
 };
 
+// the subgraph's totalValueLockedToken0/1 drift from what the pools hold:
+// OPG-USDT0 (0x56e649) has 0 liquidity and ~$0 of tokens but shows $134k,
+// USDT0-KII (0x524e46) holds 204k USDT0 vs the subgraph's 347k. value the
+// pool's token balances at coins.llama.fi prices instead; a pool with an
+// unpriced side or a failed read keeps the subgraph tvl
+const getOnchainTvls = async (pools) => {
+  const tokens = (p) => [p.token0, p.token1];
+  const { output } = await sdk.api.abi.multiCall({
+    abi: 'erc20:balanceOf',
+    calls: pools.flatMap((p) =>
+      tokens(p).map((t) => ({ target: t.id, params: [p.id] }))
+    ),
+    chain: SDK_CHAIN,
+    permitFailure: true,
+  });
+  const prices = await utils.getPriceApiCoins([
+    ...new Set(
+      pools.flatMap((p) => tokens(p).map((t) => `${CHAIN}:${t.id}`))
+    ),
+  ]);
+  return pools.map((p, i) => {
+    const values = tokens(p).map((t, j) => {
+      const balance = output[2 * i + j].output;
+      const price = prices[`${CHAIN}:${t.id}`]?.price;
+      if (balance == null || !(price > 0)) return NaN;
+      return (Number(balance) / 10 ** Number(t.decimals)) * price;
+    });
+    const tvl = values[0] + values[1];
+    return Number.isFinite(tvl) ? tvl : null;
+  });
+};
+
 async function apy() {
   const pools = await fetchAllPools();
+  // an rpc or coins failure rejects the whole batch: fall back to the
+  // subgraph tvl for every pool instead of dropping the run
+  const onchainTvls = await getOnchainTvls(pools).catch((e) => {
+    console.log(`${PROJECT}: on-chain tvl failed, using subgraph`, e.message);
+    return pools.map(() => null);
+  });
   const today = Math.floor(Date.now() / 1000 / 86400) * 86400;
 
   let formatted = pools
-    .map((pool) => {
-      const tvlUsd = Number(pool.totalValueLockedUSD) || 0;
+    .map((pool, i) => {
+      const tvlUsd =
+        onchainTvls[i] ?? (Number(pool.totalValueLockedUSD) || 0);
       if (tvlUsd < 10000) return null;
 
       const dayData = (pool.poolDayData || []).filter(
