@@ -9,7 +9,10 @@ const poolsUrl =
   'https://api.harvest.finance/pools?key=41e90ced-d559-4433-b390-af424fdc76d6';
 const statsUrl =
   'https://api.harvest.finance/token-stats?key=41e90ced-d559-4433-b390-af424fdc76d6';
-const harvestFusdcBase = '0x904af90069d4485617d795bcefb2e31e47e259cf';
+const harvestFusdcVaults = [
+  { chain: 'base', address: '0x904af90069d4485617d795bcefb2e31e47e259cf' },
+  { chain: 'ethereum', address: '0x47b8cdae3bceb0da3236acf2b288a01a81672acc' },
+];
 const apyWindowDays = 7;
 const apyWindowSeconds = apyWindowDays * 24 * 60 * 60;
 const pricePerFullShareAbi =
@@ -50,18 +53,18 @@ function aggregateRewardApys(farm, poolsResponse) {
   return Number(rewardApy) > 0 ? Number(rewardApy) : null;
 }
 
-async function getRealisedApy7d(timestamp) {
+async function getRealisedApy7d(timestamp, chain, vaultAddress) {
   try {
     const [blockNow, block7d] = await utils.getBlocksByTime(
       [timestamp, timestamp - apyWindowSeconds],
-      'base'
+      chain
     );
     const [now, past] = await Promise.all(
       [blockNow, block7d].map((block) =>
         sdk.api.abi.call({
           abi: pricePerFullShareAbi,
-          target: harvestFusdcBase,
-          chain: 'base',
+          target: vaultAddress,
+          chain,
           block,
         })
       )
@@ -70,7 +73,10 @@ async function getRealisedApy7d(timestamp) {
     const apy = (ratio ** (365 / apyWindowDays) - 1) * 100;
     return Number.isFinite(apy) && apy > -100 ? apy : null;
   } catch (error) {
-    console.error('harvest-finance: realised 7d apy unavailable:', error);
+    console.error(
+      `harvest-finance: realised 7d apy unavailable for ${chain}:${vaultAddress}:`,
+      error
+    );
     return null;
   }
 }
@@ -82,8 +88,14 @@ async function apy(timestamp) {
   const farmsResponse = (await axios.get(farmsUrl)).data;
   const poolsResponse = (await axios.get(poolsUrl)).data;
   const statsResponse = (await axios.get(statsUrl)).data;
-  const realisedFusdcApy7d = await getRealisedApy7d(
-    timestamp || Math.floor(Date.now() / 1000)
+  const timestampNow = timestamp || Math.floor(Date.now() / 1000);
+  const realisedFusdcApys = new Map(
+    await Promise.all(
+      harvestFusdcVaults.map(async ({ chain, address }) => [
+        address,
+        await getRealisedApy7d(timestampNow, chain, address),
+      ])
+    )
   );
 
   let specialVaultIds = ['farm-grain', 'farm-weth'];
@@ -159,12 +171,12 @@ async function apy(timestamp) {
   }
 
   allVaults = [...allVaults, ...specialVaults].filter((i) => Boolean(i));
-  const harvestFusdc = allVaults.find(
-    (pool) => pool.pool?.toLowerCase() === harvestFusdcBase
-  );
-  if (harvestFusdc && realisedFusdcApy7d != null) {
-    harvestFusdc.apyBase = realisedFusdcApy7d;
-    harvestFusdc.apyBase7d = realisedFusdcApy7d;
+  for (const pool of allVaults) {
+    const realisedApy7d = realisedFusdcApys.get(pool.pool?.toLowerCase());
+    if (realisedApy7d != null) {
+      pool.apyBase = realisedApy7d;
+      pool.apyBase7d = realisedApy7d;
+    }
   }
 
   return (
