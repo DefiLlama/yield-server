@@ -73,14 +73,54 @@ const getLpFeeShares = async (poolIds) => {
 
 const dayStart = () => Math.floor(Date.now() / 1000 / 86400) * 86400;
 
+// the subgraph's totalValueLockedToken0/1 drift from what the pools hold:
+// WHYPE-USDT0 (0x56abfa) holds 38.7k USDT0 vs the subgraph's 227.6k, and
+// WHYPE-UBTC (0x3a36b0) 4.7k WHYPE vs 11.1k. value the pool's token balances
+// at coins.llama.fi prices instead; a pool with an unpriced side or a failed
+// read keeps the subgraph tvl
+const getOnchainTvls = async (pools) => {
+  const tokens = (p) => [p.token0, p.token1];
+  const { output } = await sdk.api.abi.multiCall({
+    abi: 'erc20:balanceOf',
+    calls: pools.flatMap((p) =>
+      tokens(p).map((t) => ({ target: t.id, params: [p.id] }))
+    ),
+    chain: SDK_CHAIN,
+    permitFailure: true,
+  });
+  const prices = await utils.getPriceApiCoins([
+    ...new Set(
+      pools.flatMap((p) => tokens(p).map((t) => `${SDK_CHAIN}:${t.id}`))
+    ),
+  ]);
+  return pools.map((p, i) => {
+    const values = tokens(p).map((t, j) => {
+      const balance = output[2 * i + j].output;
+      const price = prices[`${SDK_CHAIN}:${t.id}`]?.price;
+      if (balance == null || !(price > 0)) return NaN;
+      return (Number(balance) / 10 ** Number(t.decimals)) * price;
+    });
+    const tvl = values[0] + values[1];
+    return Number.isFinite(tvl) ? tvl : null;
+  });
+};
+
 async function apy() {
   const today = dayStart();
   const pools = await fetchAllPools();
+  // an rpc or coins failure rejects the whole batch: fall back to the
+  // subgraph tvl for every pool instead of dropping the run
+  const onchainTvls = await getOnchainTvls(pools).catch((e) => {
+    console.log(`${PROJECT}: on-chain tvl failed, using subgraph`, e.message);
+    return pools.map(() => null);
+  });
 
   let formatted = pools
-    .map((p) => {
+    .map((p, i) => {
       const days = p.poolDayData || [];
-      const tvlUsd = Number(days[0]?.tvlUSD) || Number(p.totalValueLockedUSD);
+      const tvlUsd =
+        onchainTvls[i] ??
+        (Number(days[0]?.tvlUSD) || Number(p.totalValueLockedUSD));
       if (!Number.isFinite(tvlUsd) || tvlUsd < MIN_TVL_USD) return null;
 
       // the newest poolDayData bucket is the current UTC day so far, so
