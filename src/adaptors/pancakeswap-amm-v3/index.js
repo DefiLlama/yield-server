@@ -6,13 +6,13 @@ const utils = require('../utils');
 const { addMerklRewardApy } = require('../merkl/merkl-additional-reward');
 const { EstimatedFees, parseProtocolFees } = require('./estimateFee');
 const { getCakeAprs, CAKE, chainIds } = require('./cakeReward');
+const { EXPLORER_API, getExplorerData } = require('./explorer');
 
 const chains = {
   ethereum: sdk.graph.modifyEndpoint(
     'CJYGNhb7RvnhfBDjqpRnD3oxgyhibzc7fkAMa38YV3oS'
   ),
-  // temp disable bsc
-  // bsc: sdk.graph.modifyEndpoint('Hv1GncLY5docZoGtXjo4kwbTvxm3MAhVZqBZE4sUT9eZ'),
+  bsc: EXPLORER_API,
   polygon_zkevm:
     'https://api.studio.thegraph.com/query/45376/exchange-v3-polygon-zkevm/version/latest',
   era: 'https://api.studio.thegraph.com/query/45376/exchange-v3-zksync/version/latest',
@@ -25,6 +25,19 @@ const chains = {
   base: sdk.graph.modifyEndpoint(
     'BHWNsedAHtmTCzXxCCDfhPmm6iN9rxUhoRHdHKyujic3'
   ),
+};
+
+// Exclude tokens with unreliable market prices that inflate pool TVL
+const BLACKLISTED_TOKENS = {
+  bsc: [
+    '0xb4357054c3da8d46ed642383f03139ac7f090343', // PORT3   – hackers minted 1B tokens; since replaced by a new contract
+    '0x5f980533b994c93631a639deda7892fc49995839', // COSA    – $25.8M TVL, but only ~$20K of real liquidity to sell into
+    '0xe446f07238d4a472cc9ea2905d24e057c9f786f0', // RZUSD   – implausible $1T market cap; top 10 wallets hold ~100% of supply
+    '0xe5c9e94b697cae5827a388b44dd404da689f5d85', // FINDEXY – implausible $61B market cap; top 10 wallets hold 99.99% of supply
+    '0x69633de1d26d6fbe7cf47b96bc12c410d50618d8', // USDX    – $71.3M TVL, but only ~$850 of real liquidity to sell into
+    '0x7fd94b91dc084ff75e63e373578c9312107eb64b', // CrabAI  – $6.1M TVL, but only ~$7K of real liquidity to sell into
+    '0x9daf1a070f882d870a8d58d7a27041c752f3b88d', // MHORSE  – $1.5M TVL, but only ~$2K of real liquidity to sell into
+  ],
 };
 
 const cakeByFormatChain = Object.keys(chains).reduce((acc, chain) => {
@@ -99,44 +112,57 @@ const topLvl = async (
   stablecoins
 ) => {
   try {
-    const timestampForBlocks =
-      timestamp != null ? Number(timestamp) : Math.floor(Date.now() / 1000);
-    const [[block, blockPrior], [blockPrior7d]] = await Promise.all([
-      utils.getBlocks(chainString, timestamp, [url]),
-      utils.getBlocksByTime([timestampForBlocks - 604800], chainString),
-    ]);
+    let dataNow, dataPrior, dataPrior7d;
+    if (url === EXPLORER_API) {
+      const explorerData = await getExplorerData(chainString);
+      ({ dataNow, dataPrior, dataPrior7d } = explorerData);
+    } else {
+      const timestampForBlocks =
+        timestamp != null ? Number(timestamp) : Math.floor(Date.now() / 1000);
+      const [[block, blockPrior], [blockPrior7d]] = await Promise.all([
+        utils.getBlocks(chainString, timestamp, [url]),
+        utils.getBlocksByTime([timestampForBlocks - 604800], chainString),
+      ]);
 
-    // pull data
-    let queryC = query;
-    let queryPriorC = queryPrior;
-    let [dataNow, dataPrior, dataPrior7d] = await Promise.all([
-      request(url, queryC.replace('<PLACEHOLDER>', block)),
-      request(url, queryPriorC.replace('<PLACEHOLDER>', blockPrior)).catch(
-        (e) => {
-          console.error(`${chainString}: no 1d prior data, using yesterday's poolDayDatas: ${e.message}`);
-          return { pools: null };
-        }
-      ),
-      // Base subgraphs prune to under 7 days of history at 0.2s blocks.
-      request(url, queryPriorC.replace('<PLACEHOLDER>', blockPrior7d)).catch(
-        (e) => {
-          console.error(`${chainString}: no 7d prior data, using the last 7 days of poolDayDatas: ${e.message}`);
-          return { pools: null };
-        }
-      ),
-    ]);
-    dataNow = dataNow.pools;
-    dataPrior =
-      dataPrior.pools ??
-      (await priorFromDayData(url, dataNow, timestampForBlocks, 1));
-    dataPrior7d =
-      dataPrior7d.pools ??
-      (await priorFromDayData(url, dataNow, timestampForBlocks, 7).catch(
-        (e) => {
-          console.error(`${chainString}: no 7d poolDayDatas, skipping apyBase7d: ${e.message}`);
-          return null;
-        }
-      ));
+      // pull data
+      let queryC = query;
+      let queryPriorC = queryPrior;
+      [dataNow, dataPrior, dataPrior7d] = await Promise.all([
+        request(url, queryC.replace('<PLACEHOLDER>', block)),
+        request(url, queryPriorC.replace('<PLACEHOLDER>', blockPrior)).catch(
+          (e) => {
+            console.error(`${chainString}: no 1d prior data, using yesterday's poolDayDatas: ${e.message}`);
+            return { pools: null };
+          }
+        ),
+        // Base subgraphs prune to under 7 days of history at 0.2s blocks.
+        request(url, queryPriorC.replace('<PLACEHOLDER>', blockPrior7d)).catch(
+          (e) => {
+            console.error(`${chainString}: no 7d prior data, using the last 7 days of poolDayDatas: ${e.message}`);
+            return { pools: null };
+          }
+        ),
+      ]);
+      dataNow = dataNow.pools;
+      dataPrior =
+        dataPrior.pools ??
+        (await priorFromDayData(url, dataNow, timestampForBlocks, 1));
+      dataPrior7d =
+        dataPrior7d.pools ??
+        (await priorFromDayData(url, dataNow, timestampForBlocks, 7).catch(
+          (e) => {
+            console.error(`${chainString}: no 7d poolDayDatas, skipping apyBase7d: ${e.message}`);
+            return null;
+          }
+        ));
+    }
+
+    const blacklistedTokens = BLACKLISTED_TOKENS[chainString] ?? [];
+    dataNow = dataNow.filter(
+      (p) =>
+        !blacklistedTokens.includes(p.token0.id.toLowerCase()) &&
+        !blacklistedTokens.includes(p.token1.id.toLowerCase())
+    );
 
     const balanceCalls = dataNow.flatMap((pool) => [
       { target: pool.token0.id, params: pool.id },
