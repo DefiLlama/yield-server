@@ -108,7 +108,12 @@ const getOnchainTvls = async (pools) => {
 async function apy() {
   const today = dayStart();
   const pools = await fetchAllPools();
-  const onchainTvls = await getOnchainTvls(pools);
+  // an rpc or coins failure rejects the whole batch: fall back to the
+  // subgraph tvl for every pool instead of dropping the run
+  const onchainTvls = await getOnchainTvls(pools).catch((e) => {
+    console.log(`${PROJECT}: on-chain tvl failed, using subgraph`, e.message);
+    return pools.map(() => null);
+  });
 
   let formatted = pools
     .map((p, i) => {
