@@ -71,12 +71,14 @@ const getPoolIds = async (chain: string, minTvlUsd: number) => {
     )) as { data: PancakeSwapExplorerDataPoolList };
 
     const poolsAboveMinTvlUsd = rows.filter(
-      (p) => Number(p.tvlUSD) >= minTvlUsd
+      (pool) => Number(pool.tvlUSD) >= minTvlUsd
     );
-    poolIds.push(...poolsAboveMinTvlUsd.map((p) => p.id));
+    poolIds.push(...poolsAboveMinTvlUsd.map((pool) => pool.id));
 
-    // The endpoint is sorted by TVL so a page with a pool below the minimum is also a stopping condition
-    hasMorePools = hasNextPage && poolsAboveMinTvlUsd.length === rows.length;
+    hasMorePools =
+      hasNextPage &&
+      endCursor !== after &&
+      poolsAboveMinTvlUsd.length === rows.length;
     after = endCursor;
   }
 
