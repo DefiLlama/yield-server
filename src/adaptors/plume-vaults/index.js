@@ -2,9 +2,17 @@
 const sdk = require('@defillama/sdk');
 const utils = require('../utils');
 
-const DETAILS_URL = 'https://api.nest.credit/v1/vaults/details?live=true';
+const DETAILS_URL = 'https://api.nest.credit/v1/vaults/details';
 const POSITIONS_URL = 'https://api.nest.credit/v1/vaults';
 const PLUME_CHAIN_ID = 98866;
+// Vaults Nest leaves out of its app (live=false) that still earn a steady yield for their holders.
+// Named, because no field in the API or on chain tells them from the retired, test and
+// market-priced vaults on the same list.
+const HIDDEN_VAULTS = new Set([
+  '0x7f80d7a9c0dfe52de38692f4642a5aa3d3a7f5dd', // nETHERFI
+  '0x3275094a30d4a9d154e936134357ba017f0001e6', // nBYBIT3
+  '0x1d46bc6ba4fb882bf569363b1dbbc37f1cea813a', // nGRVT2
+]);
 // Nest API chain id for Solana mint inputs.
 const SOLANA_CHAIN_ID = 9999999;
 
@@ -168,8 +176,16 @@ const vaultPools = async (v) => {
 };
 
 const poolsFunction = async () => {
-  const res = await utils.getData(DETAILS_URL);
-  const vaults = Array.isArray(res?.data) ? res.data : [];
+  const [live, hidden] = (
+    await Promise.all([
+      utils.getData(`${DETAILS_URL}?live=true`),
+      utils.getData(`${DETAILS_URL}?live=false`),
+    ])
+  ).map((res) => (Array.isArray(res?.data) ? res.data : []));
+  const vaults = [
+    ...live,
+    ...hidden.filter((v) => HIDDEN_VAULTS.has(v?.vaultAddress?.toLowerCase())),
+  ];
 
   // One vault at a time: parallel reads across every vault overload the public Plume RPC.
   // Read errors propagate, so a failed run keeps the last good values instead of dropping pools.
