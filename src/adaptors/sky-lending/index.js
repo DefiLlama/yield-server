@@ -480,6 +480,13 @@ const susdsAPY = async () => {
       sUSDS: ETH_SUSDS,
       USDS: '0xdC035D45d973E3EC169d2276DDab16f1e407384F',
       url: 'https://app.sky.money/?network=ethereum&widget=savings',
+      // L1 bridge escrows (chainlog ARBITRUM/OPTIMISM/UNICHAIN/BASE_ESCROW): sUSDS locked here is the L2 supply; Base sUSDS is listed by spark-savings
+      escrows: [
+        '0xA10c7CE4b876998858b1a9E12b10092229539400',
+        '0x467194771dAe2967Aef3ECbEDD3Bf9a310C76C65',
+        '0x1196F688C585D3E5C895Ef8954FFB0dCDAfc566A',
+        '0x7F311a4D48377030bD810395f4CCfC03bdbe9Ef3',
+      ],
     },
     {
       chain: 'arbitrum',
@@ -507,15 +514,22 @@ const susdsAPY = async () => {
   const prices = (await getPriceApiData(`/prices/current/${priceKeys}`)).coins;
 
   const pools = await Promise.all(
-    configs.map(async ({ chain, sUSDS, USDS, url }) => {
-      const totalSupply =
-        (
-          await sdk.api.abi.call({
-            target: sUSDS,
-            abi: 'erc20:totalSupply',
-            chain,
-          })
-        ).output / 1e18;
+    configs.map(async ({ chain, sUSDS, USDS, url, escrows = [] }) => {
+      const [supplyRes, escrowRes] = await Promise.all([
+        sdk.api.abi.call({ target: sUSDS, abi: 'erc20:totalSupply', chain }),
+        escrows.length
+          ? sdk.api.abi.multiCall({
+              calls: escrows.map((e) => ({ target: sUSDS, params: [e] })),
+              abi: 'erc20:balanceOf',
+              chain,
+            })
+          : { output: [] },
+      ]);
+      const escrowed = escrowRes.output.reduce(
+        (sum, { output }) => sum + Number(output),
+        0
+      );
+      const totalSupply = (Number(supplyRes.output) - escrowed) / 1e18;
 
       const key = `${chain}:${sUSDS}`;
       const price = prices[key]?.price;
