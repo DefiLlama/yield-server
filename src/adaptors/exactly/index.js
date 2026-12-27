@@ -290,6 +290,8 @@ const apy = async () =>
                 fixUnassignedEarnings -
                 (fixUnassignedEarnings * BigInt(timestampNow - lastAccrual)) /
                   BigInt(timestampNow - (timestampNow % INTERVAL) + INTERVAL * (j + 1) - lastAccrual);
+
+              // optimalDeposit is also what the variable pool has lent to this fixed pool
               const optimalDeposit = fixBorrowed - (fixBorrowed > fixSupplied ? fixSupplied : fixBorrowed);
 
               const fixedDepositAPR =
@@ -304,6 +306,7 @@ const apy = async () =>
               const secsToMaturity = maturity - timestampNow;
               const maturityDate = new Date(maturity * 1_000).toISOString().slice(0, 10);
               const poolMeta = `Fixed mat: ${maturityDate}`;
+              const fixedPoolLiquidity = fixSupplied > fixBorrowed ? fixSupplied - fixBorrowed : 0n;
               const fixedAvailableBorrowAssets = getFixedAvailableBorrowAssets({ borrowed, supplied });
               const fixedAvailableBorrowUsd = toUsd(fixedAvailableBorrowAssets, usdUnitPrice, baseUnit);
               const fixedBorrowAPR = (Number(fixedBorrowRate) / 1e16) * ((365 * 86_400) / secsToMaturity);
@@ -314,12 +317,12 @@ const apy = async () =>
                 pool: `${market}-${chain}-${maturityDate}`.toLowerCase(),
                 routeGroupKey: debtRouteGroupKey,
                 poolMeta,
-                tvlUsd: fixedAvailableBorrowUsd,
+                tvlUsd: toUsd(fixedPoolLiquidity, usdUnitPrice, baseUnit),
                 apyBase: aprToApy(fixedDepositAPR, secsToMaturity / 86_400),
                 apyBaseBorrow: aprToApy(fixedBorrowAPR, secsToMaturity / 86_400),
                 borrowToken: assets[i],
                 borrowable: fixedAvailableBorrowUsd > 0,
-                totalSupplyUsd: toUsd(fixSupplied, usdUnitPrice, baseUnit),
+                totalSupplyUsd: toUsd(fixSupplied + optimalDeposit, usdUnitPrice, baseUnit),
                 totalBorrowUsd: toUsd(fixBorrowed, usdUnitPrice, baseUnit),
                 availableBorrowUsd: fixedAvailableBorrowUsd,
                 ltv: 0,
