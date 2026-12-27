@@ -54,6 +54,12 @@ const poolsFunction = async () => {
         }
 
         const apy = computeAPY(tokenData);
+        if (apy === null) {
+          console.warn(
+            `MidasRWA: Skipping ${token} on ${chain}, its price more than halved since the start of the window`
+          );
+          continue;
+        }
 
         const rawTvl =
           (tokenData.supply * tokenData.currentPrice) / BigInt(1e18);

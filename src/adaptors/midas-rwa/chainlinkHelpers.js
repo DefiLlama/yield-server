@@ -7,6 +7,11 @@ const SECONDS_PER_DAY = 86400;
 // always lands on the previous round and annualizes a single NAV step. A 30-day
 // window spans several rounds on sparse feeds and smooths step-wise accrual.
 const LOOKBACK_DAYS = 30;
+// Some feeds open with setup values, such as 101 or 100000 before a token's
+// first price of 1. An early round is one of these when the price then leaves
+// this range in a single update. A loss of up to 20% still counts.
+const EARLY_ROUNDS = 5;
+const EARLY_STEP_RANGE = [0.8, 1.1];
 
 // Get aggregator address from data feed contract
 async function getAggregatorAddress(dataFeedAddress, chain) {
@@ -83,6 +88,7 @@ async function getRoundById(aggregatorAddress, chain, roundId) {
 
   const [, answer, , updatedAt] = result.output;
   return {
+    roundId: Number(roundId),
     answer: BigInt(answer),
     updatedAt: Number(updatedAt),
   };
@@ -98,15 +104,22 @@ function isMissingArchiveStateError(error) {
 }
 
 // Get historical price data with fallback
-async function getHistoricalPrice(aggregatorAddress, chain, latestRound) {
+async function getHistoricalPrice(
+  aggregatorAddress,
+  chain,
+  latestRound,
+  firstRoundId
+) {
   const historicalTimestamp =
     latestRound.updatedAt - LOOKBACK_DAYS * SECONDS_PER_DAY;
 
   // A feed younger than the lookback has no round at the target block, so
   // measure from its first round instead: the longest window it has.
-  const firstRound = await getRoundById(aggregatorAddress, chain, 1).catch(
-    () => null
-  );
+  const firstRound = await getRoundById(
+    aggregatorAddress,
+    chain,
+    firstRoundId
+  ).catch(() => null);
   if (firstRound && firstRound.updatedAt > historicalTimestamp) {
     return firstRound;
   }
@@ -190,8 +203,25 @@ async function getHistoricalPrice(aggregatorAddress, chain, latestRound) {
   }
 }
 
+async function isSetupRound(aggregatorAddress, chain, round, latestRound) {
+  let previous = round;
+  const last = Math.min(EARLY_ROUNDS + 1, latestRound.roundId);
+  while (previous.roundId < last) {
+    const next = await getRoundById(
+      aggregatorAddress,
+      chain,
+      previous.roundId + 1
+    );
+    const step = Number(next.answer) / Number(previous.answer);
+    if (!(step >= EARLY_STEP_RANGE[0] && step <= EARLY_STEP_RANGE[1]))
+      return true;
+    previous = next;
+  }
+  return false;
+}
+
 // Get latest and historical price data for APY calculation
-async function getPriceData(aggregatorAddress, chain) {
+async function getPriceData(aggregatorAddress, chain, firstRoundId = 1) {
   try {
     const latestRound = await getLatestRound(aggregatorAddress, chain);
 
@@ -210,10 +240,20 @@ async function getPriceData(aggregatorAddress, chain) {
     const historicalRound = await getHistoricalPrice(
       aggregatorAddress,
       chain,
-      latestRound
+      latestRound,
+      firstRoundId
     );
 
     if (!historicalRound) {
+      return null;
+    }
+
+    if (
+      await isSetupRound(aggregatorAddress, chain, historicalRound, latestRound)
+    ) {
+      console.warn(
+        `MidasRWA: Skipping ${aggregatorAddress} on ${chain} - round ${historicalRound.roundId} stands apart from the rounds after it`
+      );
       return null;
     }
 

@@ -124,7 +124,11 @@ async function processToken(
     return null;
   }
 
-  const priceData = await getPriceData(aggregatorAddress, chain);
+  const priceData = await getPriceData(
+    aggregatorAddress,
+    chain,
+    tokenData.firstRound
+  );
 
   if (!priceData) {
     console.warn(

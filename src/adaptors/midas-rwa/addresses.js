@@ -16,6 +16,11 @@ const BASE_ASSET_ORACLES = {
     chain: 'ethereum',
     decimals: 8,
   }, // SOL/USD on Ethereum
+  EUR: {
+    address: '0xb49f677943BC038e9857d61E7d053CaA2C1734C1',
+    chain: 'ethereum',
+    decimals: 8,
+  }, // EUR/USD on Ethereum
   XRP: {
     address: '0xb549a837f95a79b83B3DA47fb64aAa9507Ee799C',
     chain: 'xrplevm',
@@ -147,6 +152,26 @@ const contractAddresses = {
       // raw aggregator instead of a `dataFeed` wrapper.
       aggregator: getAddress('0x66Aa9fcD63DF74e1f67A9452E6E59Fbc67f75E38'),
       url: 'https://midas.app/mglobal',
+    },
+    mGLO: {
+      address: getAddress('0x1DD91a111606382B77A917633ED90feAf25E0F76'),
+      // Same as mGLOBAL: no unadjusted wrapper exists, read the raw aggregator.
+      aggregator: getAddress('0x59313b6ae481e39B8E7710C8C26dC0ada3C532Ca'),
+      url: 'https://midas.app/mglo',
+    },
+    mGLOeuro: {
+      address: getAddress('0x2F8bae126b8d416C009b82Ccd60e4f9cAbbd7702'),
+      // Same as mGLOBAL: no unadjusted wrapper exists, read the raw aggregator.
+      aggregator: getAddress('0x8B7B1689396ef4468df1c0faB181D29B47089609'),
+      // Rounds 1 and 2 hold 100000, from before the token's unit was set.
+      firstRound: 3,
+      denomination: 'EUR',
+      url: 'https://midas.app/mgloeuro',
+    },
+    mWIN: {
+      address: getAddress('0x4E72025984424E52838cf8953E2863eFf036B67A'),
+      dataFeed: getAddress('0xa27c1658730e4FAFb7fB8B257a64BbB6A0ea4077'),
+      url: 'https://midas.app/mwin',
     },
   },
   base: {
