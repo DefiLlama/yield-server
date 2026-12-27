@@ -10,6 +10,7 @@ const LEGACY_VAULTS = [
   '0x4462eD748B8F7985A4aC6b538Dfc105Fce2dD165',
   '0x14B8E918848349D1e71e806a52c13D4e0d3246E0',
   '0x433D5B175148dA32Ffe1e1A37a939E1b7e79be4d',
+  '0x7A4E728B9fEbec04de724821eb9056828C2D1c06', // pM1_USDC
 ];
 
 // getApr() is gross of the CDO performance fee (fee() / FULL_ALLOC, e.g.
@@ -52,7 +53,7 @@ const vaultName = (trancheName, tokenSymbol) => {
   if (tokenSymbol && name.endsWith(tokenSymbol)) {
     name = name.slice(0, -tokenSymbol.length);
   }
-  return name.replace(/^idle_/, '').trim();
+  return name.replace(/^idle_|_$/g, '').trim();
 };
 
 const apy = async () => {
