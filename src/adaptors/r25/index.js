@@ -155,13 +155,11 @@ const pharosVault = async (v, api, pastBlock, usdcPrice) => {
   };
 };
 
-// assets of the vRPC shares held by the escrows of the vaults that were read, per vault; those are already in the escrow vault's TVL. null where a read failed
+// assets of the vRPC shares held by the escrows, per vault; those are already in the escrow vault's TVL. null where a read failed
 const escrowHeldAssets = async (api, pools) => {
   const escrows = await api.multiCall({
     abi: 'address:escrow',
-    calls: PHAROS_VAULTS.filter((v, i) => v.escrow && pools[i]).map(
-      (v) => v.vault
-    ),
+    calls: PHAROS_VAULTS.filter((v) => v.escrow).map((v) => v.vault),
   });
   return Promise.all(
     PHAROS_VAULTS.map(async (v, i) => {
@@ -209,7 +207,7 @@ const pharosPools = async () => {
     )
   );
   if (!pools.some(Boolean)) throw new Error('no vault could be read');
-  // a skipped vault's escrow shares stay in the vRPC pools; if the escrow reads fail, the pools are kept as read, except the mostly escrowed one
+  // a skipped vault's escrow shares are subtracted too, since its last pool is still served; if the escrow reads fail, the pools are kept as read, except the mostly escrowed one
   const held = await escrowHeldAssets(api, pools).catch((e) => {
     console.error(`r25: escrow shares not subtracted: ${e.message}`);
     return PHAROS_VAULTS.map(() => null);
