@@ -72,10 +72,15 @@ const apy = async () => {
       target: config.arbitrum.tbill,
       chain: 'arbitrum',
     }),
-    sdk.api.erc20.totalSupply({
-      target: config.bsc.tbill,
-      chain: 'bsc',
-    }),
+    sdk.api.erc20
+      .totalSupply({
+        target: config.bsc.tbill,
+        chain: 'bsc',
+      })
+      .catch((error) => {
+        console.error('OpenEden: Error fetching BSC supply:', error.message);
+        return { output: 0 };
+      }),
     getTotalSupply(config.solana.tbill).catch(() => 0),
     getXrplSupply(),
   ]);
@@ -140,7 +145,11 @@ const apy = async () => {
       underlyingTokens: [config.arbitrum.tbill],
       url: 'https://app.openeden.com/tbill?chain=arbitrum',
     },
-    {
+  ];
+
+  // Add BSC pool if supply > 0
+  if (supplyBsc > 0) {
+    pools.push({
       pool: `${config.bsc.tbill.toLowerCase()}-bsc`,
       chain: 'Binance',
       project,
@@ -150,8 +159,8 @@ const apy = async () => {
       apyBase7d,
       underlyingTokens: [config.bsc.tbill],
       url: 'https://app.openeden.com/tbill?chain=bsc',
-    },
-  ];
+    });
+  }
 
   // Add Solana pool if supply > 0
   if (supplySol > 0) {
