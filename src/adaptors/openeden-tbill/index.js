@@ -10,6 +10,9 @@ const config = {
   arbitrum: {
     tbill: '0xF84D28A8D28292842dD73D1c5F99476A80b6666A',
   },
+  bsc: {
+    tbill: '0x5b4681F0d7A01B817675F25892D3Ad73572FD1D9',
+  },
   solana: {
     tbill: '4MmJVdwYN8LwvbGeCowYjSx7KoEi6BJWg8XXnW4fDDp6',
   },
@@ -60,7 +63,7 @@ const getXrplSupply = async () => {
 };
 
 const apy = async () => {
-  const [tvlEth, tvlArb, tvlSol, tvlXrpl] = await Promise.all([
+  const [tvlEth, tvlArb, tvlBsc, tvlSol, tvlXrpl] = await Promise.all([
     sdk.api.erc20.totalSupply({
       target: config.ethereum.tbill,
       chain: 'ethereum',
@@ -69,13 +72,18 @@ const apy = async () => {
       target: config.arbitrum.tbill,
       chain: 'arbitrum',
     }),
+    sdk.api.erc20.totalSupply({
+      target: config.bsc.tbill,
+      chain: 'bsc',
+    }),
     getTotalSupply(config.solana.tbill).catch(() => 0),
     getXrplSupply(),
   ]);
 
-  // TBILL token uses 6 decimals on EVM chains
+  // TBILL uses 6 decimals on Ethereum and Arbitrum, 18 on BSC
   const supplyEth = tvlEth.output / 1e6;
   const supplyArb = tvlArb.output / 1e6;
+  const supplyBsc = tvlBsc.output / 1e18;
   const supplySol = typeof tvlSol === 'number' ? tvlSol : 0;
   const supplyXrpl = tvlXrpl;
 
@@ -131,6 +139,17 @@ const apy = async () => {
       apyBase7d,
       underlyingTokens: [config.arbitrum.tbill],
       url: 'https://app.openeden.com/tbill?chain=arbitrum',
+    },
+    {
+      pool: `${config.bsc.tbill.toLowerCase()}-bsc`,
+      chain: 'Binance',
+      project,
+      symbol,
+      tvlUsd: supplyBsc * priceNowNum,
+      apyBase,
+      apyBase7d,
+      underlyingTokens: [config.bsc.tbill],
+      url: 'https://app.openeden.com/tbill?chain=bsc',
     },
   ];
 
