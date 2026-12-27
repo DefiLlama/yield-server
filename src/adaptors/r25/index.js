@@ -15,9 +15,10 @@ const PHAROS_USDC = '0xc879c018db60520f4355c26ed1a6d572cdac1815';
 const USDC_UNIT = 1e6;
 const CONVERT_TO_ASSETS =
   'function convertToAssets(uint256) view returns (uint256)';
-// the four Earn vaults the R25 app lists; the quarterly vRPC vault is not, as other R25 vaults' escrows hold nearly all its shares
+// the four Earn vaults the R25 app lists, and the quarterly vRPC vault, most of whose shares sit in the escrows of the first two
 // `share` is set where the vault keeps its share token in a separate contract
 // `escrow` is set where the vault keeps its assets in an escrow, which can hold shares of the other vaults
+// `mostlyEscrowed` is set where a pool without the escrow subtraction would count most of its TVL twice, so it is dropped then
 const PHAROS_VAULTS = [
   {
     vault: '0xd0428799fbc35557834d33121ba4472692c8908a',
@@ -44,6 +45,12 @@ const PHAROS_VAULTS = [
     symbol: 'VRPCW',
     poolMeta: 'Axil Consumer Credit 1D, 1-day lock-up',
     frozen: true, // app, 2026-12-12: no new deposits since 2026-09-30
+  },
+  {
+    vault: '0x94f7ebc6ae0819a4b4e231ae6ddaaf9bfd2a1a86',
+    symbol: 'VRPCQ',
+    poolMeta: 'VRPC Quarterly',
+    mostlyEscrowed: true,
   },
 ];
 
@@ -195,11 +202,13 @@ const pharosPools = async () => {
     )
   );
   if (!pools.some(Boolean)) throw new Error('no vault could be read');
-  // a skipped vault's escrow shares stay in the vRPC pools; if the escrow reads fail, the pools are kept as read
+  // a skipped vault's escrow shares stay in the vRPC pools; if the escrow reads fail, the pools are kept as read, except the mostly escrowed one
   const held = await escrowHeldAssets(api, pools).catch((e) => {
     console.error(`r25: escrow shares not subtracted: ${e.message}`);
-    return [];
+    return null;
   });
+  if (!held)
+    return pools.filter((p, i) => p && !PHAROS_VAULTS[i].mostlyEscrowed);
   held.forEach((assets, i) => {
     if (assets > 0) pools[i].tvlUsd -= (assets / USDC_UNIT) * usdcPrice;
   });
