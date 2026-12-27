@@ -19,7 +19,7 @@ function computeAPY(tokenData) {
     if (days <= 0) return 0;
 
     // A price that halves is a round in another unit, not a loss.
-    if (growth < 0.5) return null;
+    if (growth <= 0.5) return null;
 
     const feedAgeDays =
       (Date.now() / 1000 - tokenData.currentTimestamp) / SECONDS_PER_DAY;
