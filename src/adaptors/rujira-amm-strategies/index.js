@@ -2,6 +2,7 @@ const { gql } = require('graphql-request');
 const {
   CHAIN,
   assetVariantMeta,
+  coingeckoToken,
   encodedAssetSegment,
   fromFixed,
   requestGraphql,
@@ -189,7 +190,7 @@ const mapStrategyPool = (row) => {
     tvlUsd,
     apyBase,
     apyBase7d: readPercent(row.apr7d, `${type} 7-day APR`),
-    underlyingTokens: [base.asset, quote.asset],
+    underlyingTokens: [...new Set([base.asset, quote.asset].map(coingeckoToken))],
     // CCL/DCL positions are individually owned, not a fungible LP token.
     token: null,
     poolMeta: variants.length ? `${type} (${variants.join('/')})` : type,
