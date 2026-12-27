@@ -7,12 +7,11 @@ const FEE_TIERS = [100, 500, 3000, 10000];
 const MAX_PRICE_DIVERGENCE = 2;
 
 // Robinhood's own list of its stock tokens (the data behind docs.robinhood.com/chain/contracts).
-// It only names which tokens to look up; every amount below is read on-chain.
-const ROBINHOOD_ASSETS_URL = 'https://api.robinhood.com/rhj/assets';
+const ROBINHOOD_API = 'https://api.robinhood.com/rhj';
 const ROBINHOOD_CHAIN_ID = 4663;
 
 const getRobinhoodStockPairs = async (quoteTokens) => {
-  const data = await utils.getData(ROBINHOOD_ASSETS_URL);
+  const data = await utils.getData(`${ROBINHOOD_API}/assets`);
   const stocks = getUniqueAddresses(
     data.assets
       .filter((asset) => asset.status === 'ASSET_STATUS_ACTIVE')
@@ -23,6 +22,38 @@ const getRobinhoodStockPairs = async (quoteTokens) => {
   return stocks.flatMap((stock) =>
     quoteTokens.flatMap((quote) => FEE_TIERS.map((fee) => [stock, quote, fee]))
   );
+};
+
+// the stock price can be per share. use the token bid and ask directly so
+// a price that already includes the share multiplier is never scaled twice.
+const applyRobinhoodTokenPrices = async (prices) => {
+  const data = await utils.getData(`${ROBINHOOD_API}/prices`).catch(() => null);
+  if (!Array.isArray(data?.quotes)) return;
+  const now = Date.now();
+  for (const quote of data.quotes) {
+    if (!Array.isArray(quote?.deployments)) continue;
+    const age = now - Date.parse(quote.generatedAt);
+    const bid = Number(quote.tokenBid);
+    const ask = Number(quote.tokenAsk);
+    if (
+      quote.currency !== 'USD' ||
+      quote.isTradingHalt ||
+      !(age >= 0 && age <= 5 * 60 * 1000) ||
+      bid === Number(quote.bid) ||
+      !(bid > 0 && ask >= bid && Number.isFinite(ask))
+    )
+      continue;
+
+    for (const d of quote.deployments) {
+      if (
+        d?.chainId !== ROBINHOOD_CHAIN_ID ||
+        typeof d.contractAddress !== 'string'
+      )
+        continue;
+      const address = d.contractAddress.toLowerCase();
+      if (prices[address]) prices[address] = (bid + ask) / 2;
+    }
+  }
 };
 
 const chains = {
@@ -116,6 +147,7 @@ const getPricesChunked = async (tokens, chain) => {
     Object.assign(pricesBySymbol, prices.pricesBySymbol);
   }
 
+  if (chain === 'robinhood') await applyRobinhoodTokenPrices(pricesByAddress);
   return { pricesByAddress, pricesBySymbol };
 };
 
