@@ -40,7 +40,7 @@ const apy = async () => {
 
   if (!(priceNow > 0) || !(price30d > 0)) return [];
 
-  const apyBase = ((priceNow - price30d) / price30d) * (365 / 30) * 100;
+  const apyBase = ((priceNow / price30d) ** (365 / 30) - 1) * 100;
 
   // Fetch EVM supplies, decimals, and Solana supply
   const [supplyResults, decimalsResults, solSupply] = await Promise.all([
@@ -83,6 +83,7 @@ const apy = async () => {
       symbol: 'ACRED',
       tvlUsd,
       apyBase,
+      pricePerShare: priceNow,
       underlyingTokens: [address],
     });
   }
@@ -96,6 +97,7 @@ const apy = async () => {
       symbol: 'ACRED',
       tvlUsd: solTvl,
       apyBase,
+      pricePerShare: priceNow,
       underlyingTokens: [SOLANA_TOKEN],
     });
   }
@@ -106,6 +108,7 @@ const apy = async () => {
 module.exports = {
   protocolId: '6582',
   timetravel: false,
+  apyWindowDays: 30,
   apy,
   url: 'https://securitize.io/invest/apollo-acred',
 };

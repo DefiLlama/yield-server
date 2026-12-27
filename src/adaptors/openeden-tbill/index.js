@@ -102,12 +102,8 @@ const apy = async () => {
   const price7daysAgoNum = price7daysAgo.output / 1e8;
   const price30daysAgoNum = price30daysAgo.output / 1e8;
 
-  // Calculate APR (linear, not compounded) - same approach as superstate-uscc
-  // This handles business-day-only oracle updates better
-  const apyBase7d =
-    ((priceNowNum - price7daysAgoNum) / price7daysAgoNum) * (365 / 7) * 100;
-  const apyBase =
-    ((priceNowNum - price30daysAgoNum) / price30daysAgoNum) * (365 / 30) * 100;
+  const apyBase7d = ((priceNowNum / price7daysAgoNum) ** (365 / 7) - 1) * 100;
+  const apyBase = ((priceNowNum / price30daysAgoNum) ** (365 / 30) - 1) * 100;
 
   const pools = [
     {
@@ -164,12 +160,14 @@ const apy = async () => {
     });
   }
 
-  return pools;
+  // The fund NAV per share, the same on every chain
+  return pools.map((pool) => ({ ...pool, pricePerShare: priceNowNum }));
 };
 
 module.exports = {
   protocolId: '3057',
   timetravel: false,
+  apyWindowDays: 30,
   apy,
   url: 'https://app.openeden.com/tbill',
 };
