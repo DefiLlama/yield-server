@@ -4,20 +4,15 @@ const utils = require('../utils');
 
 const SOL_RPC = 'https://api.mainnet-beta.solana.com';
 const POR_URL = 'https://hastra.io/hastra-pulse/public/api/v1/por';
-const EFFECTIVE_RATE_URL =
-  'https://hastra.io/hastra-pulse/public/api/v1/reports/nav/effective-int-rate';
 
 const WYLDS = {
   solana: '8fr7WGTVFszfyNWRMXj6fRjZZAnDwmXwEpCrtzmUkdih',
   ethereum: '0x6aD038cA6C04e885630851278ca0a856Ad9a66Cc',
 };
 
-// PRIME and AUTO stake wYLDS into Democratized Prime lending pools -- HELOC+ loans and consumer
-// auto loans respectively -- and share one global NAV. Each declares where its rate comes from:
-// `ethereum` measures the ERC4626 ratio directly, `rateToken` reads the same NAV measure from
-// Hastra's report because AUTO has not launched on Ethereum and Solana exposes no historical
-// account state. A wrapper with neither gets no pool, but stays listed so the wYLDS it holds is
-// still excluded from the wYLDS pool.
+// PRIME, AUTO and SMB stake wYLDS into Democratized Prime lending pools -- HELOC+ loans, consumer
+// auto loans and small business loans respectively. Each has one global NAV, measured here on its
+// Ethereum ERC4626 ratio because Solana exposes no historical account state.
 const VAULTS = [
   {
     symbol: 'PRIME',
@@ -29,20 +24,24 @@ const VAULTS = [
   {
     symbol: 'AUTO',
     url: 'https://hastra.io/auto',
-    rateToken: 'auto-mint',
+    ethereum: '0x997E2Efbce91D170B00EA402e35a66C887EE1da9',
     solanaMint: 'GNE6oDS6jHrfaV3GQVVCCp37fDnT7PiPuewMKBj2bqNm',
     solanaVault: 'GtWPVP3KPTJC8z9wPLAop4mPp9jZiRKzL8deDD4PfQ7C',
   },
+  {
+    symbol: 'SMB',
+    url: 'https://hastra.io/smb',
+    ethereum: '0xBd49537Cc9105E8c1651Ed12b94cD9A3D79Bf3d9',
+    solanaMint: 'Gbnmn7yywbbzmGjWwvwRD2KBWbNxA35CRyaVk3Faou3C',
+    solanaVault: 'HRpRWaGHqNWYuwP2r9vwjJKZmV5uf2DDoMX2amh5AVjW',
+  },
 ];
-
-const ETHEREUM_VAULTS = VAULTS.filter((v) => v.ethereum);
-const RATED_VAULTS = VAULTS.filter((v) => v.ethereum || v.rateToken);
 
 const WYLDS_URL = 'https://hastra.io/wylds';
 
 const CONVERT_TO_ASSETS =
   'function convertToAssets(uint256 shares) view returns (uint256)';
-// wYLDS and both wrappers are 6 decimals.
+// wYLDS and the wrappers are 6 decimals.
 const ONE_SHARE = '1000000';
 const WINDOW_DAYS = 7;
 const DAY_SECONDS = 86400;
@@ -96,21 +95,6 @@ const navApy = async (target, blockNow, blockThen) => {
   return (ratio ** (365 / WINDOW_DAYS) - 1) * 100;
 };
 
-// The same NAV measure, as Hastra publishes it, over their trailing 24h rather than a window of
-// our choosing -- so it moves around more than the on-chain reading.
-const publishedNavApy = async (rateToken) => {
-  const { data } = await axios.get(
-    `${EFFECTIVE_RATE_URL}?token_name=${rateToken}`
-  );
-  const apyBase = Number(data.effective_annual_rate_pct);
-  return Number.isFinite(apyBase) ? apyBase : null;
-};
-
-const vaultApy = (vault, blockNow, blockThen) =>
-  vault.ethereum
-    ? navApy(vault.ethereum, blockNow, blockThen)
-    : publishedNavApy(vault.rateToken);
-
 const erc20 = (target, abi, params, block) =>
   sdk.api.abi
     .call({ chain: 'ethereum', target, abi, params, block })
@@ -144,12 +128,12 @@ const ethereumBalances = async (block) => {
   const [supply, vaulted] = await Promise.all([
     erc20(WYLDS.ethereum, 'erc20:totalSupply', undefined, block),
     Promise.all(
-      ETHEREUM_VAULTS.map((v) =>
+      VAULTS.map((v) =>
         erc20(WYLDS.ethereum, 'erc20:balanceOf', [v.ethereum], block)
       )
     ),
   ]);
-  return { supply, vaulted: bySymbol(ETHEREUM_VAULTS, vaulted) };
+  return { supply, vaulted: bySymbol(VAULTS, vaulted) };
 };
 
 const apy = async () => {
@@ -170,19 +154,17 @@ const apy = async () => {
         )
       ),
       Promise.all(
-        RATED_VAULTS.map((v) =>
-          vaultApy(v, blockNow.height, blockThen.height)
-        )
+        VAULTS.map((v) => navApy(v.ethereum, blockNow.height, blockThen.height))
       ),
       solanaBalances(),
       ethereumBalances(blockNow.height),
     ]);
 
-  const apyBase = bySymbol(RATED_VAULTS, vaultApys);
+  const apyBase = bySymbol(VAULTS, vaultApys);
 
-  const unreadable = RATED_VAULTS.filter(
-    (v) => apyBase[v.symbol] === null
-  ).map((v) => v.symbol);
+  const unreadable = VAULTS.filter((v) => apyBase[v.symbol] === null).map(
+    (v) => v.symbol
+  );
   if (unreadable.length) {
     throw new Error(
       `hastra: could not read the NAV rate for ${unreadable.join(', ')}`
@@ -198,7 +180,7 @@ const apy = async () => {
   );
 
   // Every wrapper's wYLDS sits in the wYLDS supply, so the standalone pool is what is left
-  // once each vault's holdings are removed -- including vaults that get no pool of their own.
+  // once each vault's holdings are removed.
   const unvaulted = ({ supply, vaulted }) =>
     Math.max(0, Object.values(vaulted).reduce((rest, held) => rest - held, supply));
 
@@ -223,7 +205,7 @@ const apy = async () => {
       underlyingTokens: [WYLDS.ethereum],
       url: WYLDS_URL,
     },
-    ...RATED_VAULTS.map((v) => ({
+    ...VAULTS.map((v) => ({
       pool: `${v.solanaMint}-solana`,
       chain: utils.formatChain('solana'),
       symbol: v.symbol,
@@ -232,7 +214,7 @@ const apy = async () => {
       underlyingTokens: [WYLDS.solana],
       url: v.url,
     })),
-    ...ETHEREUM_VAULTS.map((v) => ({
+    ...VAULTS.map((v) => ({
       pool: `${v.ethereum.toLowerCase()}-ethereum`,
       chain: utils.formatChain('ethereum'),
       symbol: v.symbol,
