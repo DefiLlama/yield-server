@@ -53,7 +53,7 @@ const apy = async () => {
 
   if (!(priceNow > 0) || !(price30d > 0)) return [];
 
-  const apyBase = ((priceNow - price30d) / price30d) * (365 / 30) * 100;
+  const apyBase = ((priceNow / price30d) ** (365 / 30) - 1) * 100;
 
   // Fetch supplies and decimals in parallel
   const [supplyResults, decimalsResults] = await Promise.all([
@@ -99,6 +99,7 @@ const apy = async () => {
       symbol: 'HLSCOPE',
       tvlUsd,
       apyBase,
+      pricePerShare: priceNow,
       underlyingTokens: [address],
     });
   }
@@ -109,6 +110,7 @@ const apy = async () => {
 module.exports = {
   protocolId: '6712',
   timetravel: false,
+  apyWindowDays: 30,
   apy,
   url: 'https://securitize.io/primary-market/hl-scope',
 };
