@@ -95,12 +95,13 @@ const getExpiredPTAddresses = async (ptMarkets, chain) => {
   return expired;
 };
 
-// Allowed adapter types for Vault V2
-// Vault V2 only allocates to Vault V1 (MetaMorpho) and Market V1
+// Allowed adapter types for Vault V2.
+// Vault V2 allocates to Vault V1 (MetaMorpho), Market V1, and Midnight fixed-rate markets.
 const ALLOWED_ADAPTER_TYPES = [
   'morpho_vault_v1',
   'morpho_market_v1',
   'morpho_market_v1_v2',
+  'midnight',
 ];
 
 // The REST API serves no warnings. These listed vaults carry Morpho's
