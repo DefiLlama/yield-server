@@ -268,7 +268,9 @@ describe(`Running ${process.env.npm_config_adapter} Test`, () => {
         type: 'boolean',
       },
       tvlCountedElsewhere: {
-        type: 'boolean',
+        type: 'number',
+        min: 0,
+        max: 1,
       },
       isFixedRate: {
         type: 'boolean',
