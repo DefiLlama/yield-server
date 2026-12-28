@@ -40,6 +40,50 @@ const CANONICAL_CHAINS = {
 
 const ETHEREUM_CANONICAL_SYMBOLS = new Set(['ETH', 'USDC', 'USDT']);
 
+// DefiLlama only resolves THORChain tokens (apart from rune) by coingecko id.
+// Same mapping as DefiLlama-Adapters projects/helper/rujira/balances.js.
+const DENOM_TO_COINGECKO = {
+  rune: 'thorchain',
+  'thor.rune': 'thorchain',
+  'x/ruji': 'rujira',
+  'thor.ruji': 'rujira',
+  tcy: 'tcy',
+  'thor.tcy': 'tcy',
+  'thor.lqdy': 'liquidy',
+  'btc-btc': 'bitcoin',
+  'eth-eth': 'ethereum',
+  'base-eth': 'ethereum',
+  'doge-doge': 'dogecoin',
+  'bch-bch': 'bitcoin-cash',
+  'ltc-ltc': 'litecoin',
+  'xrp-xrp': 'ripple',
+  'gaia-atom': 'cosmos',
+  'avax-avax': 'avalanche-2',
+  'bsc-bnb': 'binancecoin',
+  'tron-trx': 'tron',
+  'zec-zec': 'zcash',
+  'sol-sol': 'solana',
+};
+
+// Secured tokens look like `<chain>-<symbol>-<contract>`.
+const SECURED_SYMBOL_TO_COINGECKO = {
+  usdc: 'usd-coin',
+  usdt: 'tether',
+  wbtc: 'wrapped-bitcoin',
+  dai: 'dai',
+  gusd: 'gemini-dollar',
+  lusd: 'liquity-usd',
+  usdp: 'paxos-standard',
+};
+
+// Unlisted denoms (e.g. x/brune, thor.auto) are kept as-is.
+const coingeckoToken = (denom) => {
+  const id =
+    DENOM_TO_COINGECKO[denom] ||
+    SECURED_SYMBOL_TO_COINGECKO[denom.split('-')[1]];
+  return id ? `coingecko:${id}` : denom;
+};
+
 const fromFixed = (value, decimals) => {
   if (value === null || value === undefined) return null;
 
@@ -177,6 +221,7 @@ module.exports = {
   MAIN_API,
   USD_DECIMALS,
   assetVariantMeta,
+  coingeckoToken,
   encodedAssetSegment,
   fromFixed,
   getConnectionNodes,

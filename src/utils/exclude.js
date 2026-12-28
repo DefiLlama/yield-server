@@ -575,6 +575,9 @@ const excludedProtocols = [
   { id: '5742', slug: 'bex' },
   { id: '7065', slug: 'sherpa' },
   { id: '2038', slug: 'lista-cdp' }, // cdp closed: borrow blacklisted/inactive for every collateral, deposits whitelist-only (whitelistMode=1), checked 2026-12-23
+  { id: '334', slug: 'mdex' },
+  { id: '2695', slug: 'smardex-amm' },
+  { id: '7787', slug: 'tizi' }, // stTD vault drained via proxy upgrade 2026-12-25
 ];
 
 const excludeAdaptors = excludedProtocols.map((protocol) => protocol.slug);
