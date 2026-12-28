@@ -8,6 +8,9 @@ const funds = [
     // on the second business day of the month.
     payer: '0xf3b6af412e77d441edefaa165d1632881bf00222',
     payDays: [2, 6],
+    // Two or three holders have nearly all of it.
+    minHolders: 2,
+    minSupplyShare: 0.5,
   },
 ];
 
