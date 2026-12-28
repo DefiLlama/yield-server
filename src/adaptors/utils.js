@@ -326,6 +326,49 @@ exports.withRetry = async (fn, { retries = 3, delayMs = 500 } = {}) => {
   }
 };
 
+// The last `count` answers of a Chainlink feed, newest first. Past rounds are read from
+// today's state, so no archive node is needed. A round id holds the number of the
+// aggregator behind the feed and that aggregator's own round, which starts at 1.
+exports.getFeedRounds = async ({ chain, feed, count }) => {
+  const outputs =
+    'view returns (uint80 roundId, int256 answer, uint256 startedAt, uint256 updatedAt, uint80 answeredInRound)';
+  const call = async (target, abi, params) =>
+    (await sdk.api.abi.call({ chain, target, abi, params })).output;
+  const readRounds = async (phase, lastRound, size) => {
+    const length = Math.max(Math.min(size, lastRound), 0);
+    const { output } = await sdk.api.abi.multiCall({
+      chain,
+      abi: `function getRoundData(uint80) ${outputs}`,
+      calls: Array.from({ length }, (_, i) => ({
+        target: feed,
+        params: [((phase << 64n) + BigInt(lastRound - i)).toString()],
+      })),
+    });
+    return output.map((round) => round.output);
+  };
+
+  const latest = await call(feed, `function latestRoundData() ${outputs}`);
+  const phase = BigInt(latest.roundId) >> 64n;
+  const round = Number(BigInt.asUintN(64, BigInt(latest.roundId)));
+  const rounds = [latest, ...(await readRounds(phase, round - 1, count - 1))];
+  if (rounds.length < count && phase > 1n) {
+    const previous = await call(
+      feed,
+      'function phaseAggregators(uint16) view returns (address)',
+      [(phase - 1n).toString()]
+    );
+    const lastRound = Number(await call(previous, 'uint256:latestRound'));
+    // The old aggregator can run on for a while beside the new one.
+    const first = Number(rounds[rounds.length - 1].updatedAt);
+    const old = await readRounds(phase - 1n, lastRound, count);
+    rounds.push(...old.filter((r) => Number(r.updatedAt) < first));
+  }
+  return rounds.slice(0, count).map(({ answer, updatedAt }) => ({
+    answer: Number(answer),
+    updatedAt: Number(updatedAt),
+  }));
+};
+
 const getBlockByTime = async (timestamp, chainString) => {
   const chain = chainString === 'avalanche' ? 'avax' : chainString;
   try {
