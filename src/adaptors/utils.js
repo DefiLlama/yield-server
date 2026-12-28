@@ -335,7 +335,7 @@ exports.getFeedRounds = async ({ chain, feed, count }) => {
   const call = async (target, abi, params) =>
     (await sdk.api.abi.call({ chain, target, abi, params })).output;
   const readRounds = async (phase, lastRound, size) => {
-    const length = Math.max(Math.min(size, lastRound), 0);
+    const length = Math.min(size, lastRound);
     const { output } = await sdk.api.abi.multiCall({
       chain,
       abi: `function getRoundData(uint80) ${outputs}`,
@@ -348,20 +348,26 @@ exports.getFeedRounds = async ({ chain, feed, count }) => {
   };
 
   const latest = await call(feed, `function latestRoundData() ${outputs}`);
-  const phase = BigInt(latest.roundId) >> 64n;
-  const round = Number(BigInt.asUintN(64, BigInt(latest.roundId)));
-  const rounds = [latest, ...(await readRounds(phase, round - 1, count - 1))];
-  if (rounds.length < count && phase > 1n) {
-    const previous = await call(
-      feed,
-      'function phaseAggregators(uint16) view returns (address)',
-      [(phase - 1n).toString()]
-    );
-    const lastRound = Number(await call(previous, 'uint256:latestRound'));
-    // The old aggregator can run on for a while beside the new one.
-    const first = Number(rounds[rounds.length - 1].updatedAt);
-    const old = await readRounds(phase - 1n, lastRound, count);
-    rounds.push(...old.filter((r) => Number(r.updatedAt) < first));
+  const rounds = [latest];
+  let phase = BigInt(latest.roundId) >> 64n;
+  let lastRound = Number(BigInt.asUintN(64, BigInt(latest.roundId))) - 1;
+  while (rounds.length < count) {
+    if (lastRound < 1) {
+      phase -= 1n;
+      if (phase < 1n) break;
+      const aggregator = await call(
+        feed,
+        'function phaseAggregators(uint16) view returns (address)',
+        [phase.toString()]
+      );
+      lastRound = Number(await call(aggregator, 'uint256:latestRound'));
+      continue;
+    }
+    const batch = await readRounds(phase, lastRound, count);
+    lastRound -= batch.length;
+    // An old aggregator can run on for a while beside the new one.
+    const oldest = Number(rounds[rounds.length - 1].updatedAt);
+    rounds.push(...batch.filter((r) => Number(r.updatedAt) < oldest));
   }
   return rounds.slice(0, count).map(({ answer, updatedAt }) => ({
     answer: Number(answer),
