@@ -52,7 +52,6 @@ describe(`Running ${process.env.npm_config_adapter} Test`, () => {
       'availableBorrowUsd',
       'borrowMarketOnly',
       'frozen',
-      'tvlCountedIn',
       'mintedCoin',
       'borrowToken',
       'apyBase7d',
@@ -267,9 +266,6 @@ describe(`Running ${process.env.npm_config_adapter} Test`, () => {
       frozen: {
         type: 'boolean',
       },
-      tvlCountedIn: {
-        type: 'object',
-      },
       isFixedRate: {
         type: 'boolean',
       },
@@ -293,13 +289,6 @@ describe(`Running ${process.env.npm_config_adapter} Test`, () => {
         test(`Pool ${pool.pool} with mintedCoin should include a borrowToken`, () => {
           expect(pool.borrowToken).toBeDefined();
           expect(pool.borrowToken).not.toBeNull();
-        });
-      }
-      if (pool.tvlCountedIn !== undefined) {
-        test(`tvlCountedIn field of pool with id ${pool.pool} should hold shares above 0 and at most 1 together`, () => {
-          const shares = Object.values(pool.tvlCountedIn);
-          expect(shares.every((share) => share > 0)).toBe(true);
-          expect(shares.reduce((sum, share) => sum + share, 0)).toBeLessThanOrEqual(1);
         });
       }
       if (pool.maturity !== undefined) {
