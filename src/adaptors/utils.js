@@ -844,7 +844,7 @@ exports.getRateGrowth = async ({
 
 // solana
 exports.getTotalSupply = async (tokenMintAddress) => {
-  const rpcUrl = 'https://api.mainnet-beta.solana.com';
+  const rpcUrl = process.env.SOLANA_RPC || 'https://api.mainnet-beta.solana.com';
   const requestBody = {
     jsonrpc: '2.0',
     id: 1,
