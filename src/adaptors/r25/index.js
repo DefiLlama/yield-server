@@ -15,7 +15,7 @@ const PHAROS_USDC = '0xc879c018db60520f4355c26ed1a6d572cdac1815';
 const USDC_UNIT = 1e6;
 const CONVERT_TO_ASSETS =
   'function convertToAssets(uint256) view returns (uint256)';
-// the four Earn vaults the R25 app lists; the quarterly vRPC vault is not, as other R25 vaults' escrows hold nearly all its shares
+// the four Earn vaults the R25 app lists, and the quarterly vRPC vault, most of whose shares sit in the escrows of the first two
 // `share` is set where the vault keeps its share token in a separate contract
 // `escrow` is set where the vault keeps its assets in an escrow, which can hold shares of the other vaults
 const PHAROS_VAULTS = [
@@ -44,6 +44,11 @@ const PHAROS_VAULTS = [
     symbol: 'VRPCW',
     poolMeta: 'Axil Consumer Credit 1D, 1-day lock-up',
     frozen: true, // app, 2026-12-12: no new deposits since 2026-09-30
+  },
+  {
+    vault: '0x94f7ebc6ae0819a4b4e231ae6ddaaf9bfd2a1a86',
+    symbol: 'VRPCQ',
+    poolMeta: 'VRPC Quarterly',
   },
 ];
 
@@ -148,28 +153,33 @@ const pharosVault = async (v, api, pastBlock, usdcPrice) => {
   };
 };
 
-// assets of the vRPC shares held by the escrows of the vaults that were read, per vault; those are already in the escrow vault's TVL
+// assets of the vRPC shares held by the escrows, per vault; those are already in the escrow vault's TVL. null where a read failed
 const escrowHeldAssets = async (api, pools) => {
   const escrows = await api.multiCall({
     abi: 'address:escrow',
-    calls: PHAROS_VAULTS.filter((v, i) => v.escrow && pools[i]).map(
-      (v) => v.vault
-    ),
+    calls: PHAROS_VAULTS.filter((v) => v.escrow).map((v) => v.vault),
   });
   return Promise.all(
     PHAROS_VAULTS.map(async (v, i) => {
       if (!pools[i] || v.escrow) return 0;
-      const held = await api.multiCall({
-        abi: 'erc20:balanceOf',
-        calls: escrows.map((owner) => ({ target: v.vault, params: owner })),
-      });
-      const shares = held.reduce((sum, balance) => sum + BigInt(balance), 0n);
-      if (shares === 0n) return 0;
-      return api.call({
-        target: v.vault,
-        abi: CONVERT_TO_ASSETS,
-        params: [shares.toString()],
-      });
+      try {
+        const held = await api.multiCall({
+          abi: 'erc20:balanceOf',
+          calls: escrows.map((owner) => ({ target: v.vault, params: owner })),
+        });
+        const shares = held.reduce((sum, balance) => sum + BigInt(balance), 0n);
+        if (shares === 0n) return 0;
+        return await api.call({
+          target: v.vault,
+          abi: CONVERT_TO_ASSETS,
+          params: [shares.toString()],
+        });
+      } catch (e) {
+        console.error(
+          `r25: escrow shares of ${v.symbol} not read: ${e.message}`
+        );
+        return null;
+      }
     })
   );
 };
@@ -195,15 +205,17 @@ const pharosPools = async () => {
     )
   );
   if (!pools.some(Boolean)) throw new Error('no vault could be read');
-  // a skipped vault's escrow shares stay in the vRPC pools; if the escrow reads fail, the pools are kept as read
+  // the shares in an escrow are subtracted also when the pool of that escrow's own vault was skipped, since its last value is still served; a pool whose escrow shares were not read is skipped, as its TVL would count them twice
   const held = await escrowHeldAssets(api, pools).catch((e) => {
-    console.error(`r25: escrow shares not subtracted: ${e.message}`);
-    return [];
+    console.error(`r25: escrow shares not read: ${e.message}`);
+    return PHAROS_VAULTS.map((v) => (v.escrow ? 0 : null));
   });
   held.forEach((assets, i) => {
     if (assets > 0) pools[i].tvlUsd -= (assets / USDC_UNIT) * usdcPrice;
   });
-  return pools.filter(Boolean);
+  const kept = pools.filter((p, i) => p && held[i] !== null);
+  if (!kept.length) throw new Error('no vault left without its escrow reads');
+  return kept;
 };
 
 // each chain is read on its own; the run fails only when both do

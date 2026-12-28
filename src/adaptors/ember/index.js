@@ -11,8 +11,11 @@ const poolUrl = (receiptSymbol) =>
   receiptSymbol ? `${EARN_URL}/${receiptSymbol}` : BASE_URL;
 
 const E9 = 1e9;
-const WEEK_SECONDS = 7 * 24 * 60 * 60;
-const SUI_LOOKBACK_SECONDS = 30 * 24 * 60 * 60;
+const DAY_SECONDS = 24 * 60 * 60;
+const LOOKBACK_SECONDS = 30 * DAY_SECONDS;
+// The slowest vault updates its share price about once a quarter; one silent for longer has stopped.
+const STOPPED_VAULT_SECONDS = 100 * DAY_SECONDS;
+const RATE_READ_ATTEMPTS = 3;
 const MIN_TVL_USD = 10_000;
 const ONE_SHARE_E18 = (10n ** 18n).toString();
 
@@ -30,6 +33,10 @@ const TOTAL_ASSETS_ABI = 'uint256:totalAssets';
 const CONVERT_TO_ASSETS_ABI =
   'function convertToAssets(uint256) view returns (uint256)';
 
+// Shares per asset (1e18 scale) and the time of its last update in ms.
+const RATE_ABI =
+  'function rate() view returns (uint256 value, uint256 maxChange, uint256 interval, uint256 lastUpdatedAt)';
+
 const toNum = (v) => {
   if (v === null || v === undefined || v === '') return 0;
   const n = Number(v);
@@ -43,6 +50,39 @@ const sharePriceApy = (now, past, days) => {
     return null;
   }
   return (n / p) ** (365 / days) * 100 - 100;
+};
+
+const readRate = async (target, chain, block) => {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return (await sdk.api.abi.call({ target, chain, abi: RATE_ABI, block }))
+        .output;
+    } catch (err) {
+      if (attempt === RATE_READ_ATTEMPTS) throw err;
+    }
+  }
+};
+
+const createdAt = (vault) => toNum(vault.createdAt) / 1000;
+const isYoung = (vault) =>
+  Date.now() / 1000 - createdAt(vault) < LOOKBACK_SECONDS;
+
+// Some vaults update their share price only every few weeks or months, so growth
+// is measured from the last update at least 30 days before the newest one, up to
+// now: the yield falls while a vault is idle.
+const sinceUpdateApy = async (vault, target, chain, latestRate) => {
+  const latest = latestRate ?? (await readRate(target, chain));
+  const updatedAt = toNum(latest.lastUpdatedAt) / 1000;
+  const now = Date.now() / 1000;
+  if (now - updatedAt > STOPPED_VAULT_SECONDS) return 0;
+  const start = Math.max(
+    updatedAt - LOOKBACK_SECONDS,
+    createdAt(vault) + DAY_SECONDS
+  );
+  const [block] = await utils.getBlocksByTime([Math.floor(start)], chain);
+  const past = await readRate(target, chain, block);
+  const days = (now - toNum(past.lastUpdatedAt) / 1000) / DAY_SECONDS;
+  return sharePriceApy(past.value, latest.value, days);
 };
 
 const apiApy = (vault) => {
@@ -89,11 +129,7 @@ const buildEvmPools = async (vaults, chainKey) => {
     params: [ONE_SHARE_E18],
   }));
 
-  const ts7dAgo = Math.floor(Date.now() / 1000) - WEEK_SECONDS;
-  const blockResp = await utils.getPriceApiData(`/block/${chainKey}/${ts7dAgo}`);
-  const block7dAgo = blockResp.height;
-
-  const [totalAssetsRes, shareNowRes, sharePastRes] = await Promise.all([
+  const [totalAssetsRes, shareNowRes, rateRes] = await Promise.all([
     sdk.api.abi.multiCall({
       calls: targets,
       chain: chainKey,
@@ -107,10 +143,9 @@ const buildEvmPools = async (vaults, chainKey) => {
       permitFailure: true,
     }),
     sdk.api.abi.multiCall({
-      calls: shareCalls,
+      calls: targets,
       chain: chainKey,
-      abi: CONVERT_TO_ASSETS_ABI,
-      block: block7dAgo,
+      abi: RATE_ABI,
       permitFailure: true,
     }),
   ]);
@@ -137,12 +172,20 @@ const buildEvmPools = async (vaults, chainKey) => {
     const tvlUsd = (totalRaw / 10 ** decimals) * price;
     if (tvlUsd < MIN_TVL_USD) continue;
 
-    const onChainApy = sharePriceApy(
-      shareNowRes.output[i]?.output,
-      sharePastRes.output[i]?.output,
-      7
-    );
-    const apyBase = onChainApy != null && onChainApy > 0 ? onChainApy : apiApy(vault);
+    // Ember's own rate only stands in for a vault too young to measure. A vault
+    // that cannot be read is left out, so its last good value stands.
+    const apyBase = isYoung(vault)
+      ? apiApy(vault)
+      : await sinceUpdateApy(
+          vault,
+          details.address,
+          chainKey,
+          rateRes.output[i]?.output
+        ).catch((err) => {
+          console.error(`ember: ${vault.name} skipped:`, err.message);
+          return null;
+        });
+    if (apyBase === null) continue;
     const apyReward = apiRewardApy(vault);
     const rewardTokens = rewardTokenAddresses(vault, apyReward);
 
@@ -200,11 +243,11 @@ const buildSuiPools = async (vaults, chainKey) => {
 
   const uniqueBaseAddrs = [...new Set(entries.map((e) => e.base.address))];
   const vaultAddrs = entries.map((e) => e.details.address);
-  // Best effort: if the reads fail, every vault falls back to the API apy.
+  // If the reads fail, only the vaults too young to measure keep a yield.
   const readRates = async () => {
     // Some vaults step their rate every few days; a longer window reduces step-count swings.
     const checkpoint = await utils.suiCheckpointNear(
-      Date.now() - SUI_LOOKBACK_SECONDS * 1000
+      Date.now() - LOOKBACK_SECONDS * 1000
     );
     const [now, past] = await Promise.all([
       suiRates(vaultAddrs),
@@ -236,8 +279,8 @@ const buildSuiPools = async (vaults, chainKey) => {
       rates.days >= 1
         ? sharePriceApy(rates.past[i], rateNow, rates.days)
         : null;
-    const apyBase =
-      onChainApy != null && onChainApy > 0 ? onChainApy : apiApy(vault);
+    const apyBase = onChainApy ?? (isYoung(vault) ? apiApy(vault) : null);
+    if (apyBase === null) continue;
     const apyReward = apiRewardApy(vault);
     const rewardTokens = rewardTokenAddresses(vault, apyReward);
     pools.push({

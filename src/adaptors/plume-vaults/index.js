@@ -2,9 +2,17 @@
 const sdk = require('@defillama/sdk');
 const utils = require('../utils');
 
-const DETAILS_URL = 'https://api.nest.credit/v1/vaults/details?live=true';
+const DETAILS_URL = 'https://api.nest.credit/v1/vaults/details';
 const POSITIONS_URL = 'https://api.nest.credit/v1/vaults';
 const PLUME_CHAIN_ID = 98866;
+// Vaults Nest leaves out of its app (live=false) that still earn a steady yield for their holders.
+// Named, because no field in the API or on chain tells them from the retired, test and
+// market-priced vaults on the same list.
+const HIDDEN_VAULTS = [
+  '0x7f80d7a9c0dfe52de38692f4642a5aa3d3a7f5dd', // nETHERFI
+  '0x3275094a30d4a9d154e936134357ba017f0001e6', // nBYBIT3
+  '0x1d46bc6ba4fb882bf569363b1dbbc37f1cea813a', // nGRVT2
+];
 // Nest API chain id for Solana mint inputs.
 const SOLANA_CHAIN_ID = 9999999;
 
@@ -65,22 +73,40 @@ const getChainAssets = (vault, chainId) => [
   ),
 ];
 
-const getSupply = async (chain, target) => {
+const addressOf = (v) => (v.vaultAddress || '').toLowerCase();
+
+// Shares of a vault on a chain, without those the other listed vaults hold: they are in the TVL of
+// their holder already, as in the nest-staking TVL adapter. One block, so both reads match.
+const getNetSupply = async (chain, target, owners, block) => {
   let supply;
   try {
-    supply = (await sdk.api.erc20.totalSupply({ target, chain })).output;
+    supply = (await sdk.api.erc20.totalSupply({ target, chain, block })).output;
   } catch (e) {
     // The API can list a chain before the share is deployed there: no contract means no supply.
     if (e?.code === 'BAD_DATA' && e?.value === '0x') return 0;
     throw e;
   }
   if (!(Number(supply) > 0)) return 0;
-  const decimals = await sdk.api.abi.call({ target, chain, abi: 'erc20:decimals' });
-  return Number(supply) / 10 ** Number(decimals.output);
+  const [decimals, held] = await Promise.all([
+    sdk.api.abi.call({ target, chain, abi: 'erc20:decimals' }),
+    sdk.api.abi.multiCall({
+      chain,
+      block,
+      abi: 'erc20:balanceOf',
+      calls: owners
+        .filter((owner) => owner !== target)
+        .map((owner) => ({ target, params: [owner] })),
+    }),
+  ]);
+  const net = held.output.reduce(
+    (left, { output }) => left - BigInt(output),
+    BigInt(supply)
+  );
+  return Number(net) / 10 ** Number(decimals.output);
 };
 
-const vaultPools = async (v) => {
-  const address = (v.vaultAddress || '').toLowerCase();
+const vaultPools = async (v, owners, getBlock) => {
+  const address = addressOf(v);
   if (!address) return [];
 
   // Calculate 7-day APY, fallback to 0 if empty
@@ -124,7 +150,12 @@ const vaultPools = async (v) => {
       .filter((key) => CHAINS[key])
       .map(async (key) => {
         const [chain, chainId, name] = CHAINS[key];
-        const supply = await getSupply(chain, address);
+        const supply = await getNetSupply(
+          chain,
+          address,
+          owners,
+          await getBlock(chain)
+        );
         if (!(supply > 0)) return null;
         const isPlume = chain === 'plume_mainnet';
         const underlyingTokens = isPlume
@@ -168,13 +199,33 @@ const vaultPools = async (v) => {
 };
 
 const poolsFunction = async () => {
-  const res = await utils.getData(DETAILS_URL);
-  const vaults = Array.isArray(res?.data) ? res.data : [];
+  const [live, hidden] = (
+    await Promise.all([
+      utils.getData(`${DETAILS_URL}?live=true`),
+      utils.getData(`${DETAILS_URL}?live=false`),
+    ])
+  ).map((res) => (Array.isArray(res?.data) ? res.data : []));
+  const listed = live.map(addressOf);
+  // Nest can bring a hidden vault back to its app, and it is then on the first list only once.
+  const vaults = [
+    ...live,
+    ...hidden.filter(
+      (v) =>
+        HIDDEN_VAULTS.includes(addressOf(v)) && !listed.includes(addressOf(v))
+    ),
+  ];
+  const owners = vaults.map(addressOf).filter(Boolean);
+  const blocks = {};
+  const getBlock = (chain) =>
+    (blocks[chain] ??= sdk.api.util
+      .getLatestBlock(chain)
+      .then(({ number }) => number));
 
   // One vault at a time: parallel reads across every vault overload the public Plume RPC.
   // Read errors propagate, so a failed run keeps the last good values instead of dropping pools.
   const pools = [];
-  for (const v of vaults) pools.push(...(await vaultPools(v)));
+  for (const v of vaults)
+    pools.push(...(await vaultPools(v, owners, getBlock)));
 
   return pools.filter((p) => p.pool && p.chain && Number.isFinite(p.tvlUsd));
 };

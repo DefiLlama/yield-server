@@ -106,6 +106,12 @@ async function processToken(
   }
 
   const denomination = tokenData.denomination ?? 'USD';
+  if (denomination !== 'USD' && !(basePrices?.[denomination] > 0)) {
+    console.warn(
+      `MidasRWA: No ${denomination} price for ${token} on ${chain}, skipping`
+    );
+    return null;
+  }
   const currentPrice = convertPriceToUSD(
     priceResult.output,
     denomination,
@@ -124,7 +130,11 @@ async function processToken(
     return null;
   }
 
-  const priceData = await getPriceData(aggregatorAddress, chain);
+  const priceData = await getPriceData(
+    aggregatorAddress,
+    chain,
+    tokenData.firstRound
+  );
 
   if (!priceData) {
     console.warn(

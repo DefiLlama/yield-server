@@ -1,6 +1,8 @@
 const { formatUnits } = require('ethers/lib/utils');
 
 const SECONDS_PER_DAY = 86400;
+// Live feeds go up to 50 days between two NAV updates; one silent for longer has stopped.
+const STOPPED_FEED_DAYS = 60;
 
 function computeAPY(tokenData) {
   try {
@@ -15,7 +17,13 @@ function computeAPY(tokenData) {
       SECONDS_PER_DAY;
 
     if (days <= 0) return 0;
-    if (growth < 1) return 0;
+
+    // A price that halves is a round in another unit, not a loss.
+    if (growth <= 0.5) return null;
+
+    const feedAgeDays =
+      (Date.now() / 1000 - tokenData.currentTimestamp) / SECONDS_PER_DAY;
+    if (feedAgeDays > STOPPED_FEED_DAYS) return 0;
 
     const annualizationFactor = 365 / days;
     const apy = (Math.pow(growth, annualizationFactor) - 1) * 100;
