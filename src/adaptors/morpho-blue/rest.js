@@ -1,7 +1,11 @@
 const axios = require('axios');
+const utils = require('../utils');
 
 const PAGE_SIZE = 100;
-const MIN_VAULT_TVL_USD = 10_000;
+// Keep vaults down to the shared $1k storage floor: yield-server stores pools down to
+// utils.MIN_TVL_USD and /pools applies its own $10k UI floor, so a vault that falls below
+// $10k must still record its drop instead of freezing at its last above-floor value.
+const MIN_VAULT_TVL_USD = utils.MIN_TVL_USD;
 const CONCURRENCY = 4;
 
 const RED_WARNING_BLACKLIST = new Set([
