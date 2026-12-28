@@ -525,11 +525,12 @@ const susdsAPY = async () => {
             })
           : { output: [] },
       ]);
-      const escrowed = escrowRes.output.reduce(
-        (sum, { output }) => sum + Number(output),
-        0
-      );
-      const totalSupply = (Number(supplyRes.output) - escrowed) / 1e18;
+      const escrowed = escrowRes.output.reduce((sum, { output }) => {
+        if (output == null)
+          throw new Error(`sUSDS escrow balance read failed on ${chain}`);
+        return sum + BigInt(output);
+      }, 0n);
+      const totalSupply = Number(BigInt(supplyRes.output) - escrowed) / 1e18;
 
       const key = `${chain}:${sUSDS}`;
       const price = prices[key]?.price;
