@@ -8,7 +8,7 @@ const PLUME_CHAIN_ID = 98866;
 // Vaults Nest leaves out of its app (live=false) that still earn a steady yield for their holders.
 // Named, because no field in the API or on chain tells them from the retired, test and
 // market-priced vaults on the same list. They hold only shares of the live vaults, so those shares
-// are left out of the live vaults' pools and count once, here.
+// are left out of the live vaults' pools and count once, here (see countOnce).
 const HIDDEN_VAULTS = [
   '0x7f80d7a9c0dfe52de38692f4642a5aa3d3a7f5dd', // nETHERFI
   '0x3275094a30d4a9d154e936134357ba017f0001e6', // nBYBIT3
@@ -74,7 +74,6 @@ const getChainAssets = (vault, chainId) => [
   ),
 ];
 
-// Shares on a chain, without those the hidden vaults hold.
 const getSupply = async (chain, target) => {
   let supply;
   try {
@@ -85,22 +84,38 @@ const getSupply = async (chain, target) => {
     throw e;
   }
   if (!(Number(supply) > 0)) return 0;
-  const [decimals, held] = await Promise.all([
-    sdk.api.abi.call({ target, chain, abi: 'erc20:decimals' }),
-    sdk.api.abi.multiCall({
-      chain,
-      abi: 'erc20:balanceOf',
-      calls: HIDDEN_VAULTS.map((owner) => ({ target, params: [owner] })),
-    }),
-  ]);
-  const shares = held.output.reduce(
-    (left, { output }) => left - Number(output),
-    Number(supply)
-  );
-  return shares / 10 ** Number(decimals.output);
+  const decimals = await sdk.api.abi.call({
+    target,
+    chain,
+    abi: 'erc20:decimals',
+  });
+  return Number(supply) / 10 ** Number(decimals.output);
 };
 
-const vaultPools = async (v) => {
+// USD of a pool's shares that each hidden vault holds, null when it cannot be read.
+const getHeldUsd = async (chain, target, price) => {
+  try {
+    const [decimals, balances] = await Promise.all([
+      sdk.api.abi.call({ target, chain, abi: 'erc20:decimals' }),
+      sdk.api.abi.multiCall({
+        chain,
+        abi: 'erc20:balanceOf',
+        calls: HIDDEN_VAULTS.map((owner) => ({ target, params: [owner] })),
+      }),
+    ]);
+    return balances.output.map(
+      ({ output }) => (Number(output) / 10 ** Number(decimals.output)) * price
+    );
+  } catch (e) {
+    console.error(
+      `plume-vaults: holders of ${target} on ${chain} not read: ${e.message}`
+    );
+    return null;
+  }
+};
+
+// The pools of a vault. A live vault's EVM pools also carry `held`, which countOnce takes off again.
+const vaultPools = async (v, isLive) => {
   const address = (v.vaultAddress || '').toLowerCase();
   if (!address) return [];
 
@@ -158,6 +173,7 @@ const vaultPools = async (v) => {
           chain: name || utils.formatChain(chain),
           tvlUsd: supply * price,
           ...(underlyingTokens.length && { underlyingTokens }),
+          ...(isLive && { held: await getHeldUsd(chain, address, price) }),
         };
       })
   );
@@ -188,23 +204,44 @@ const vaultPools = async (v) => {
   return [...evmPools, solanaPool].filter(Boolean);
 };
 
-// A failure here costs only the hidden vaults' own pools.
+// The pools of each hidden vault, in the order of HIDDEN_VAULTS; none for a vault that cannot be read.
 const hiddenPools = async () => {
-  const pools = [];
+  const pools = HIDDEN_VAULTS.map(() => []);
   try {
     const res = await utils.getData(`${DETAILS_URL}?live=false`);
     for (const v of res.data) {
-      if (!HIDDEN_VAULTS.includes(v.vaultAddress?.toLowerCase())) continue;
-      try {
-        pools.push(...(await vaultPools(v)));
-      } catch (e) {
-        console.error(`plume-vaults: ${v.symbol} skipped: ${e.message}`);
-      }
+      const i = HIDDEN_VAULTS.indexOf(v.vaultAddress?.toLowerCase());
+      if (i >= 0) pools[i] = await vaultPools(v, false);
     }
   } catch (e) {
-    console.error(`plume-vaults: hidden vaults not listed: ${e.message}`);
+    console.error(`plume-vaults: hidden vaults not read: ${e.message}`);
   }
   return pools;
+};
+
+// Takes what the hidden vaults hold off the live pools. The hidden pools and the live pools they
+// hold are sent together or not at all: a partial run would count those shares twice or never,
+// while the last full run stays right for both.
+const countOnce = (live, hidden) => {
+  const isWhole =
+    live.every(({ held }) => held !== null) &&
+    hidden.every(
+      (pools, i) => pools.length || !live.some(({ held }) => held?.[i] > 0)
+    );
+  if (!isWhole) {
+    console.error(
+      'plume-vaults: the hidden vaults and what they hold wait for a full run'
+    );
+  }
+  const pools = live
+    .filter(
+      ({ held }) => isWhole || (held !== null && !held?.some((usd) => usd > 0))
+    )
+    .map(({ held = [], ...pool }) => ({
+      ...pool,
+      tvlUsd: held.reduce((left, usd) => left - usd, pool.tvlUsd),
+    }));
+  return isWhole ? [...pools, ...hidden.flat()] : pools;
 };
 
 const poolsFunction = async () => {
@@ -213,9 +250,9 @@ const poolsFunction = async () => {
 
   // One vault at a time: parallel reads across every vault overload the public Plume RPC.
   // Read errors propagate, so a failed run keeps the last good values instead of dropping pools.
-  const pools = [];
-  for (const v of vaults) pools.push(...(await vaultPools(v)));
-  pools.push(...(await hiddenPools()));
+  const live = [];
+  for (const v of vaults) live.push(...(await vaultPools(v, true)));
+  const pools = countOnce(live, await hiddenPools());
 
   return pools.filter((p) => p.pool && p.chain && Number.isFinite(p.tvlUsd));
 };
