@@ -19,6 +19,12 @@ exports.networks = {
   9745: 'plasma',
   747474: 'katana',
   4663: 'robinhood',
+  196: 'xlayer',
+  988: 'stable',
+  5042: 'arc',
+  4217: 'tempo',
+  4326: 'megaeth',
+  43111: 'hemi',
 };
 
 // Chain name aliases for pool-matching helpers. Some protocols use a

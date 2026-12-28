@@ -116,8 +116,16 @@ const isDepositDisabled = (address) =>
 
 const MIN_MERKL_WHITELIST_ELIGIBLE_TVL_USD = 100_000;
 
+// A whitelist is flagged either in the identifier or as a campaign's
+// params.whitelist (e.g. the Arc Galaxy USDC vault campaign pays one address).
+const isWhitelistCampaign = (opportunity) =>
+  /WHITELIST_CAMPAIGN$/i.test(opportunity?.identifier || '') ||
+  (opportunity?.campaigns || []).some(
+    (c) => (c?.params?.whitelist || []).length > 0
+  );
+
 const keepMorphoMerklOpportunity = (opportunity) => {
-  if (!/WHITELIST_CAMPAIGN$/i.test(opportunity?.identifier || '')) return true;
+  if (!isWhitelistCampaign(opportunity)) return true;
   const eligibleTvlUsd = Number(opportunity.tvl);
   return (
     Number.isFinite(eligibleTvlUsd) &&

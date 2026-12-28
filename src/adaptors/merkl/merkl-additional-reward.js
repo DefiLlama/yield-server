@@ -6,7 +6,19 @@ const {
   isNonTokenReward,
 } = require('./merkl-client');
 
-const getChainAliases = (canonical) => chainAliases[canonical] || [canonical];
+const { formatChain } = require('../utils');
+
+// Adapters call this with either the raw chain key or its formatChain name
+// (`bsc` or `Binance`, `optimism` or `OP Mainnet`), so index both.
+const getChainAliases = (canonical) => {
+  const aliases = chainAliases[canonical] || [canonical];
+  return [
+    ...new Set([
+      ...aliases,
+      ...aliases.map((alias) => formatChain(alias).toLowerCase()),
+    ]),
+  ];
+};
 
 // Merkl exposes an `action` per opportunity: BORROW, LEND, POOL, HOLD, DROP.
 // BORROW campaigns reward borrowers (→ apyRewardBorrow); everything else
