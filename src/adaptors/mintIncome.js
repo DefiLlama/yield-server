@@ -47,9 +47,8 @@ const MAX_WEEK_DRIFT = 0.25;
 // Three weeks, the longest window, plus the payouts around it.
 const DAILY_LOOKBACK_DAYS = 32;
 const MAX_PAYOUT_AGE_DAYS = 7;
-// One holder's receipt cannot be told from a purchase.
-const MIN_MONTHLY_HOLDERS = 2;
-// Months read before this one, to confirm last month's payout against its own past.
+// Months read before this one. The oldest only dates the payout after it, since the
+// balances it was earned on are from before.
 const MONTHS_BACK = 3;
 
 const dayOf = (timestamp) => Math.floor(timestamp / DAY);
@@ -229,10 +228,16 @@ const getLogs = async (options) => {
 
 // Walks every transfer in time order. Returns what each period paid, as
 // { holder, amount, time, before, history }, before being the balance right before
-// the receipt and history the holder's { time, balance } after every change, and
-// balanceAt(holder, time).
+// the receipt and history the holder's { time, balance } after every change,
+// balanceAt(holder, time) and supplyAt(time).
 // Balances are counted back from today's, so no archive node is needed.
-const replayReceipts = (transfers, balancesNow, payer, periodOf) => {
+const replayReceipts = (
+  transfers,
+  balancesNow,
+  payer,
+  periodOf,
+  supplyNow = 0n
+) => {
   const opening = new Map(balancesNow);
   for (const { from, to, amount } of transfers) {
     if (opening.has(to)) opening.set(to, opening.get(to) - amount);
@@ -266,7 +271,13 @@ const replayReceipts = (transfers, balancesNow, payer, periodOf) => {
   }
   const balanceAt = (holder, time) =>
     histories.get(holder).findLast((entry) => entry.time <= time).balance;
-  return { periods, balanceAt };
+  const supplyAt = (time) =>
+    transfers.reduce((supply, { from, to, amount, time: at }) => {
+      if (at <= time) return supply;
+      if (from === ZERO) return supply - amount;
+      return to === ZERO ? supply + amount : supply;
+    }, supplyNow);
+  return { periods, balanceAt, supplyAt };
 };
 
 // The balance a holder earned on from start to end, and whether it traded then.
@@ -321,14 +332,16 @@ const confirmPayout = (receipts, minDays, maxDays, minHolders) => {
   return { rate: groups.reduce((sum, g) => sum + g.rate, 0), holders };
 };
 
-// More than half of the holders that shared the payout before it and still hold
-// enough to show its rate. A holder that left cannot confirm anything.
-const enoughAfter = (previous, receipts, balanceAt) => {
+// Whether more than half of the holders that shared the payout before it, and still
+// hold enough to show its rate, share this one too. A holder that left cannot
+// confirm anything, and neither can one that was not paid before.
+const isSharedAgain = (previous, holders, receipts, balanceAt) => {
   const time = Math.max(...receipts.map((r) => r.time));
   const left = (previous?.holders ?? []).filter(
     (holder) => Number(balanceAt(holder, time)) * previous.rate * SAME_RATE >= 1
   );
-  return Math.floor(left.length / 2) + 1;
+  const again = left.filter((holder) => holders.includes(holder));
+  return !left.length || again.length * 2 > left.length;
 };
 
 // Whole weeks, so the window holds as many weekends as it pays for. A week
@@ -368,10 +381,12 @@ const dailyPayouts = ({ periods, balanceAt }) => {
       receipts.map((r) => ({ ...r, base: r.before })),
       1,
       MAX_PAYOUT_DAYS,
-      enoughAfter(last, receipts, balanceAt)
+      1
     );
-    last = payout ?? last;
-    return { day, rate: payout?.rate ?? null };
+    if (!payout || !isSharedAgain(last, payout.holders, receipts, balanceAt))
+      return { day, rate: null };
+    last = payout;
+    return { day, rate: payout.rate };
   });
 };
 
@@ -398,15 +413,17 @@ const dailyYieldOf = (payouts, paysAhead) => {
 };
 
 // The last payout over the days it covers: the calendar month before it, or the
-// days since the payout before it. Every month is confirmed against the payout
-// before it, oldest first, so a batch that was not confirmed in its own month is
-// not later either. Until a payout is confirmed the last one stands, so the figure
-// never drops to 0 between payments.
+// days since the payout before it. Each one is confirmed by itself, by enough holders
+// and enough of the supply, so what was rejected once is never a payout later. Until
+// this month's is confirmed the last one stands, so the figure never drops to 0.
 const monthlyYieldOf = (
-  { periods: receiptsByDay, balanceAt },
+  { periods: receiptsByDay, balanceAt, supplyAt },
   now,
-  { symbol, sinceLastPayout }
+  { symbol, sinceLastPayout, minHolders, minSupplyShare }
 ) => {
+  if (!(minHolders >= 2) || !(minSupplyShare >= 0))
+    throw new Error(`${symbol}: minHolders and minSupplyShare are required`);
+
   const daysOf = (month) =>
     [...receiptsByDay.keys()].filter(
       (day) =>
@@ -414,23 +431,38 @@ const monthlyYieldOf = (
         day < dayOf(monthStart(now, month + 1))
     );
 
-  const payoutOf = (month, start, previous) =>
+  const isPaidToEnough = (holders, receipts) => {
+    const before = Math.min(...receipts.map((r) => r.time)) - 1 / DAY;
+    const held = holders.reduce(
+      (sum, holder) => sum + Number(balanceAt(holder, before)),
+      0
+    );
+    return held >= Number(supplyAt(before)) * minSupplyShare;
+  };
+
+  const payoutOf = (month, start) =>
     daysOf(month)
       .map((day) => {
+        const receipts = receiptsByDay.get(day);
         const end = sinceLastPayout ? day : dayOf(monthStart(now, month));
         const payout = confirmPayout(
-          receiptsByDay.get(day).map((r) => ({
+          receipts.map((r) => ({
             ...r,
             ...heldBetween(r.history, start, end),
           })),
           end - start,
           end - start,
-          Math.max(
-            MIN_MONTHLY_HOLDERS,
-            enoughAfter(previous, receiptsByDay.get(day), balanceAt)
-          )
+          minHolders
         );
-        return payout && { ...payout, month, day, days: end - start };
+        return (
+          payout &&
+          isPaidToEnough(payout.holders, receipts) && {
+            ...payout,
+            month,
+            day,
+            days: end - start,
+          }
+        );
       })
       .filter(Boolean)
       .reduce(
@@ -439,27 +471,26 @@ const monthlyYieldOf = (
       );
 
   let last = null;
-  let dated = null;
+  let latest = null;
   for (let month = -MONTHS_BACK; month <= 0; month++) {
     // Without a payout the month before, nobody knows since when this one counts.
-    // It still confirms the next one and dates its start.
     const isDated = !sinceLastPayout || last?.month === month - 1;
     const start =
       sinceLastPayout && isDated ? last.day : dayOf(monthStart(now, month - 1));
-    const payout = payoutOf(month, start, last);
+    const payout = payoutOf(month, start);
     if (!payout) continue;
     last = payout;
-    if (isDated) dated = payout;
+    if (isDated && month > -MONTHS_BACK) latest = payout;
   }
-  if (!dated) return null;
+  if (!latest) return null;
   // A month without any receipt ends it: the fund has stopped paying this way.
-  for (let month = dated.month + 1; month < 0; month++)
+  for (let month = latest.month + 1; month < 0; month++)
     if (!daysOf(month).length) return null;
-  if (dated.month < 0 && daysOf(0).length)
+  if (latest.month < 0 && daysOf(0).length)
     console.error(
       `${symbol}: this month's payout is not confirmed yet, the last one stands`
     );
-  return (dated.rate / dated.days) * YEAR * 100;
+  return (latest.rate / latest.days) * YEAR * 100;
 };
 
 // Receipts by UTC day, for the days isPayDay accepts.
@@ -500,19 +531,29 @@ const getReceipts = async ({ address, payer = ZERO }, since, now, isPayDay) => {
   const holders = [
     ...new Set(transfers.filter((t) => t.from === payer).map((t) => t.to)),
   ];
-  const { output } = await readSoon(() =>
-    sdk.api.abi.multiCall({
-      chain: CHAIN,
-      block: toBlock,
-      abi: 'erc20:balanceOf',
-      calls: holders.map((holder) => ({ target: address, params: [holder] })),
-    })
-  );
+  const [{ output }, supply] = await Promise.all([
+    readSoon(() =>
+      sdk.api.abi.multiCall({
+        chain: CHAIN,
+        block: toBlock,
+        abi: 'erc20:balanceOf',
+        calls: holders.map((holder) => ({ target: address, params: [holder] })),
+      })
+    ),
+    readSoon(() =>
+      sdk.api.erc20.totalSupply({
+        target: address,
+        chain: CHAIN,
+        block: toBlock,
+      })
+    ),
+  ]);
   return replayReceipts(
     transfers,
     holders.map((holder, i) => [holder, BigInt(output[i].output)]),
     payer,
-    (time) => (isPayDay(Math.floor(time)) ? Math.floor(time) : undefined)
+    (time) => (isPayDay(Math.floor(time)) ? Math.floor(time) : undefined),
+    BigInt(supply.output)
   );
 };
 
@@ -620,6 +661,9 @@ const getEvmSupply = async (address, chain) => {
 //   payDays      [first, last] day of the month a monthly payer pays on
 //   sinceLastPayout  a monthly payout holds the days since the one before it,
 //                    not the calendar month
+//   minHolders, minSupplyShare  a monthly payout counts when this many holders show
+//                    its rate and held this part of the supply. Purchases reach
+//                    neither: set them from the fund's own payouts
 const getMintIncomePools = async (project, funds) => {
   const now = Math.floor(Date.now() / 1000);
   const tokensOf = ({ address, otherChains }) =>
@@ -737,6 +781,11 @@ if (require.main === module) {
     ]),
     [1e-4, null, 1e-4]
   );
+  // two others with one rate do not confirm it for them
+  assert.deepStrictEqual(
+    ratesOf([paidOn(1, ['a', 'b', 'c']), paidOn(2, ['x', 'y'])]),
+    [1e-4, null]
+  );
   // one of two holders leaves, down to dust: the other one's payouts count from
   // then on, and a lone mint before that still does not
   const twoThenOne = [
@@ -788,7 +837,7 @@ if (require.main === module) {
   near(dailyYieldOf(month((day) => (day === 25 ? 9e-4 : 1e-4))), 3.65);
 
   // balances are counted back from today's: income, a purchase and a sale
-  const { periods, balanceAt } = replayReceipts(
+  const { periods, balanceAt, supplyAt } = replayReceipts(
     [
       { time: 1, from: ZERO, to: 'a', amount: 10n },
       { time: 2, from: ZERO, to: 'a', amount: 500n },
@@ -797,8 +846,11 @@ if (require.main === module) {
     ],
     [['a', 1323n]],
     ZERO,
-    (time) => (time < 10 ? 'one' : 'two')
+    (time) => (time < 10 ? 'one' : 'two'),
+    2000n
   );
+  // 523 were minted since, 13 of them on day 11
+  assert.deepStrictEqual([0, 2, 11].map(supplyAt), [1477n, 1987n, 2000n]);
   const [income, purchase] = periods.get('one');
   assert.deepStrictEqual(
     [income.before, purchase.before, periods.get('two')[0].before],
@@ -829,9 +881,15 @@ if (require.main === module) {
   ];
   const all = (ppm) => ['a', 'b', 'c'].map((holder) => [holder, ppm]);
   const until = [paid('2026-10-02', all(3000)), paid('2026-11-03', all(3100))];
-  const calendar = { sinceLastPayout: false };
-  const payoutDays = { sinceLastPayout: true };
-  const held = (periods) => ({ periods, balanceAt: () => 1000000n });
+  // more than half of a supply of 5 million, five holders with a million each
+  const enough = { minHolders: 2, minSupplyShare: 0.5 };
+  const calendar = { sinceLastPayout: false, ...enough };
+  const payoutDays = { sinceLastPayout: true, ...enough };
+  const held = (periods, supply = 5000000n) => ({
+    periods,
+    balanceAt: () => 1000000n,
+    supplyAt: () => supply,
+  });
   const read = (december, now, fund) =>
     monthlyYieldOf(held(new Map([...until, ...december])), at(now), fund);
   const october = 3.65; // 3,100 ppm over 31 days
@@ -876,23 +934,63 @@ if (require.main === module) {
     read([paid('2026-12-02', all(3000).slice(1))], '2026-12-02', calendar),
     october
   );
-  // five holders were paid in October; in November two of them get another amount.
-  // It is not income in November and not after the month ends either
+  // five holders are paid in September and October; in November two of them get
+  // another amount. It is not income in November and not after the month ends
   const five = ['a', 'b', 'c', 'd', 'e'];
   const rejected = held(
     new Map([
-      paid(
-        '2026-10-02',
-        five.map((h) => [h, 3000])
+      ...['2026-09-02', '2026-10-02'].map((day) =>
+        paid(
+          day,
+          five.map((h) => [h, 3000])
+        )
       ),
       paid('2026-11-03', [
         ['a', 2000],
         ['b', 2000],
       ]),
+      paid('2026-12-02', [['a', 9000]]),
+      paid('2027-01-04', [['b', 7000]]),
     ])
   );
-  near(monthlyYieldOf(rejected, at('2026-11-20'), calendar), 3.65);
-  near(monthlyYieldOf(rejected, at('2026-12-01'), calendar), 3.65);
+  const rejectedAt = (iso, since = 0) => {
+    const seen = [...rejected.periods].filter(
+      ([day]) => day >= since && day * DAY < at(iso)
+    );
+    return monthlyYieldOf(held(new Map(seen)), at(iso), calendar);
+  };
+  // October's 3,000 ppm over September's 30 days
+  near(rejectedAt('2026-11-20'), 3.65);
+  near(rejectedAt('2026-12-01'), 3.65);
+  // later it is the oldest payout that is still read, and still not the yield
+  assert.strictEqual(rejectedAt('2027-02-01', dayOf(at('2026-11-01'))), null);
+  // two holders with 40 percent of the supply get the same small amount month after
+  // month, or three wallets that were not paid before do: neither is ever income
+  for (const [holders, supply] of [
+    [['a', 'b'], 5000000n],
+    [['x', 'y', 'z'], 8000000n],
+  ])
+    for (let month = 0; month < 6; month++) {
+      const months = [9, 10, 11, 12, 13, 14, 15, 16].map((m) => {
+        const receipts = m < 11 ? five : holders;
+        return paid(
+          new Date(Date.UTC(2026, m - 1, 2)).toISOString(),
+          receipts.map((h) => [h, m < 11 ? 3000 : 2000])
+        );
+      });
+      const today = Date.UTC(2026, 10 + month, 1) / 1000;
+      const seen = months.filter(
+        ([day]) => day * DAY < today && day * DAY >= monthStart(today, -3)
+      );
+      const value = monthlyYieldOf(
+        held(new Map(seen), supply),
+        today,
+        calendar
+      );
+      assert(value === null || Math.abs(value - 3.65) < 1e-9, `${value}`);
+    }
+  // a fund that does not say what confirms its payouts has none
+  assert.throws(() => read(december, '2026-12-20', { sinceLastPayout: false }));
   // a batch of unequal purchases the day after a payout does not move its date
   const unequal = held(
     new Map([
