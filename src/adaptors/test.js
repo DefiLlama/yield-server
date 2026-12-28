@@ -52,6 +52,7 @@ describe(`Running ${process.env.npm_config_adapter} Test`, () => {
       'availableBorrowUsd',
       'borrowMarketOnly',
       'frozen',
+      'tvlCountedElsewhere',
       'mintedCoin',
       'borrowToken',
       'apyBase7d',
@@ -264,6 +265,9 @@ describe(`Running ${process.env.npm_config_adapter} Test`, () => {
         type: 'boolean',
       },
       frozen: {
+        type: 'boolean',
+      },
+      tvlCountedElsewhere: {
         type: 'boolean',
       },
       isFixedRate: {
