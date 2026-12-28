@@ -362,13 +362,6 @@ const contractAddresses = {
       url: 'https://midas.app/medge',
     },
   },
-  tac: {
-    mRE7: {
-      address: getAddress('0x0a72ED3C34352Ab2dd912b30f2252638C873D6f0'),
-      dataFeed: getAddress('0x2cBaa3F25Aae8b03aE2b62f9630d0BA63dF1Cf09'),
-      url: 'https://midas.app/mre7',
-    },
-  },
   optimism: {
     mRe7ETH: {
       address: getAddress('0xE7Ba07519dFA06e60059563F484d6090dedF21B3'),
