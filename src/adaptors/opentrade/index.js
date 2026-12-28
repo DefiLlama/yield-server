@@ -43,7 +43,8 @@ const BLACKLIST = {
 };
 
 // Sierra's reserve wallets. The sierra-protocol adapter counts what they hold here as SIERRA,
-// so it is left out of these pools.
+// so it is left out of these pools. Not on Plume: SIERRA has no pool there, and what the wallets
+// hold there does not back the other two.
 const SIERRA_WALLETS = [
   '0x2071D1689D85De2b49004D257f99802A25BF4fe7',
   '0xf1F925D1F6b36bC9344d6Afe39DC1637b778dE41',
@@ -101,6 +102,7 @@ const chainPools = async (chain) => {
     ).output.map((o) => o.output);
   const plain = pools.map((target) => ({ target }));
 
+  const sierraWallets = chain === 'plume_mainnet' ? [] : SIERRA_WALLETS;
   // one block for the total and for what Sierra holds of it
   const { number: block } = await sdk.api.util.getLatestBlock(chain);
   const [symbols, decimals, assets, totalAssets, ...sierraShares] = await Promise.all([
@@ -108,7 +110,7 @@ const chainPools = async (chain) => {
     mc('erc20:decimals', plain),
     mc('address:liquidityAssetAddr', plain),
     mc('uint256:totalAssets', plain, block),
-    ...SIERRA_WALLETS.map((wallet) =>
+    ...sierraWallets.map((wallet) =>
       mc('erc20:balanceOf', pools.map((target) => ({ target, params: [wallet] })), block)
     ),
   ]);
