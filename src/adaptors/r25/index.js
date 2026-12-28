@@ -205,7 +205,7 @@ const pharosPools = async () => {
     )
   );
   if (!pools.some(Boolean)) throw new Error('no vault could be read');
-  // a skipped vault's escrow shares are subtracted too, since its last pool is still served; a pool whose escrow shares were not read is skipped, as its TVL would count them twice
+  // the shares in an escrow are subtracted also when the pool of that escrow's own vault was skipped, since its last value is still served; a pool whose escrow shares were not read is skipped, as its TVL would count them twice
   const held = await escrowHeldAssets(api, pools).catch((e) => {
     console.error(`r25: escrow shares not read: ${e.message}`);
     return PHAROS_VAULTS.map((v) => (v.escrow ? 0 : null));
