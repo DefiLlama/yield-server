@@ -13,8 +13,6 @@ const HIDDEN_VAULTS = [
   '0x3275094a30d4a9d154e936134357ba017f0001e6', // nBYBIT3
   '0x1d46bc6ba4fb882bf569363b1dbbc37f1cea813a', // nGRVT2
 ];
-// The site lists a pool from this TVL on.
-const MIN_LISTED_TVL = 10000;
 // Nest API chain id for Solana mint inputs.
 const SOLANA_CHAIN_ID = 9999999;
 
@@ -93,6 +91,10 @@ const getSupply = async (chain, target) => {
   return Number(supply) / 10 ** Number(decimals.output);
 };
 
+// Plume keeps the original id so its history carries over.
+const poolId = (address, chain) =>
+  chain === 'plume_mainnet' ? address : `${address}-${chain}`;
+
 const vaultPools = async (v) => {
   const address = (v.vaultAddress || '').toLowerCase();
   if (!address) return [];
@@ -146,8 +148,7 @@ const vaultPools = async (v) => {
           : getChainAssets(v, chainId);
         return {
           ...base,
-          // Plume keeps the original id so its history carries over.
-          pool: isPlume ? address : `${address}-${chain}`,
+          pool: poolId(address, chain),
           chain: name || utils.formatChain(chain),
           tvlUsd: supply * price,
           ...(underlyingTokens.length && { underlyingTokens }),
@@ -181,42 +182,40 @@ const vaultPools = async (v) => {
   return [...evmPools, solanaPool].filter(Boolean);
 };
 
-// Share of a vault's assets that are shares of pools the site lists, so their TVL is already in
-// those pools. What the vault holds directly, such as USDC, is only in its own.
-const getCountedElsewhere = async (v, listedPools) => {
+// Shares of a vault's assets by the pool each token belongs to: { pool id: share of the vault }.
+const getTvlCountedIn = async (v) => {
   const res = await utils.getData(`${POSITIONS_URL}/${v.slug}/positions`);
   const { liquidAssets, yieldAssets } = res.data.positions;
-  const isListed = ({ tokenAddress, chainId }) =>
-    (chainId === SOLANA_CHAIN_ID && listedPools.has(tokenAddress)) ||
-    Object.values(CHAINS).some(
-      ([chain, id]) =>
-        id === chainId &&
-        listedPools.has(
-          chain === 'plume_mainnet'
-            ? tokenAddress.toLowerCase()
-            : `${tokenAddress.toLowerCase()}-${chain}`
-        )
-    );
-  let total = 0;
-  let listed = 0;
-  for (const asset of [
+  const poolOf = ({ tokenAddress, chainId }) => {
+    if (chainId === SOLANA_CHAIN_ID) return tokenAddress;
+    const chain = Object.values(CHAINS).find(([, id]) => id === chainId)?.[0];
+    return chain && poolId(tokenAddress.toLowerCase(), chain);
+  };
+  const sum = (values) => values.reduce((total, value) => total + value, 0);
+  const assets = [
     ...liquidAssets,
     ...yieldAssets.flatMap(({ tokens }) => tokens),
-  ]) {
-    const value = Number(asset.position.value);
-    total += value;
-    if (isListed(asset)) listed += value;
-  }
+  ].map((asset) => ({
+    pool: poolOf(asset),
+    value: Number(asset.position.value),
+  }));
+  const total = sum(assets.map(({ value }) => value));
   if (!(total > 0)) throw new Error('no positions');
-  // Debt can make the total smaller than the shares.
-  return Number(Math.min(1, listed / total).toFixed(6));
+  // A token that no pool is listed under, such as USDC, is left out by yield-server-v2.
+  const held = {};
+  for (const { pool, value } of assets)
+    if (pool && value > 0) held[pool] = (held[pool] || 0) + value;
+  // Debt can make the total smaller than what is held.
+  const whole = Math.max(total, sum(Object.values(held)));
+  return Object.fromEntries(
+    Object.entries(held)
+      .map(([pool, value]) => [pool, Math.floor((value / whole) * 1e6) / 1e6])
+      .filter(([, share]) => share > 0)
+  );
 };
 
 // A failed read here only costs the vault it belongs to.
-const hiddenPools = async (vaults, livePools) => {
-  const listedPools = new Set(
-    livePools.filter((p) => p.tvlUsd >= MIN_LISTED_TVL).map((p) => p.pool)
-  );
+const hiddenPools = async (vaults) => {
   const pools = [];
   for (const address of HIDDEN_VAULTS) {
     const v = vaults.find((x) => x.vaultAddress?.toLowerCase() === address);
@@ -224,8 +223,8 @@ const hiddenPools = async (vaults, livePools) => {
     try {
       const own = await vaultPools(v);
       if (!own.length) continue;
-      const tvlCountedElsewhere = await getCountedElsewhere(v, listedPools);
-      pools.push(...own.map((p) => ({ ...p, tvlCountedElsewhere })));
+      const tvlCountedIn = await getTvlCountedIn(v);
+      pools.push(...own.map((p) => ({ ...p, tvlCountedIn })));
     } catch (e) {
       console.error(`plume-vaults: ${v.symbol} skipped: ${e.message}`);
     }
@@ -253,7 +252,7 @@ const poolsFunction = async () => {
     console.error(`plume-vaults: hidden vaults not listed: ${e.message}`);
     return [];
   });
-  pools.push(...(await hiddenPools([...vaults, ...unlisted], pools)));
+  pools.push(...(await hiddenPools([...vaults, ...unlisted])));
 
   return pools.filter((p) => p.pool && p.chain && Number.isFinite(p.tvlUsd));
 };

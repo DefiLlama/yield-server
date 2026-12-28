@@ -58,7 +58,7 @@ interface Pool {
   ltv?: number; // btw [0, 1]
   borrowable?: boolean; // borrowing enabled in the protocol config; a temporary freeze is reported via frozen, not here
   frozen?: boolean; // protocol currently blocks new deposits (frozen/paused); keep emitting the pool instead of dropping it
-  tvlCountedElsewhere?: number; // btw [0, 1], share of tvlUsd that is already in other listed pools, e.g. a vault that holds their shares; keep tvlUsd at full size
+  tvlCountedIn?: Record<string, number>; // the part of tvlUsd that other pools count too, by their `pool` id, each a share of tvlUsd btw 0 and 1: { '0xabc...-ethereum': 0.8 } for a vault with 80% of its assets in that pool; keep tvlUsd at full size
 }
 ```
 
