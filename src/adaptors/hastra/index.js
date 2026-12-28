@@ -37,6 +37,10 @@ const VAULTS = [
   },
 ];
 
+// NUVA's nvPRIME holds PRIME and has its own pool in the nuva adapter, so what it holds is left
+// out of the PRIME pool here.
+const NVPRIME = '0xc360e625f19a7ea47e47810b13e386221d5187d1';
+
 const WYLDS_URL = 'https://hastra.io/wylds';
 
 const CONVERT_TO_ASSETS =
@@ -136,6 +140,19 @@ const ethereumBalances = async (block) => {
   return { supply, vaulted: bySymbol(VAULTS, vaulted) };
 };
 
+// wYLDS behind the PRIME that nvPRIME holds
+const nvPrimeWylds = async (block) => {
+  const target = VAULTS.find((v) => v.symbol === 'PRIME').ethereum;
+  const { output: shares } = await sdk.api.abi.call({
+    chain: 'ethereum',
+    target,
+    abi: 'erc20:balanceOf',
+    params: [NVPRIME],
+    block,
+  });
+  return erc20(target, CONVERT_TO_ASSETS, [shares], block);
+};
+
 const apy = async () => {
   const now = Math.floor(Date.now() / 1000);
   const then = now - WINDOW_DAYS * DAY_SECONDS;
@@ -145,7 +162,7 @@ const apy = async () => {
     utils.getPriceApiData(`/block/ethereum/${then}`),
   ]);
 
-  const [porResponse, priceResponse, vaultApys, solana, ethereum] =
+  const [porResponse, priceResponse, vaultApys, solana, ethereum, nvPrimeHeld] =
     await Promise.all([
       axios.get(POR_URL),
       axios.get(
@@ -158,6 +175,7 @@ const apy = async () => {
       ),
       solanaBalances(),
       ethereumBalances(blockNow.height),
+      nvPrimeWylds(blockNow.height),
     ]);
 
   const apyBase = bySymbol(VAULTS, vaultApys);
@@ -218,7 +236,9 @@ const apy = async () => {
       pool: `${v.ethereum.toLowerCase()}-ethereum`,
       chain: utils.formatChain('ethereum'),
       symbol: v.symbol,
-      tvlUsd: ethereum.vaulted[v.symbol] * prices.ethereum,
+      tvlUsd:
+        (ethereum.vaulted[v.symbol] - (v.symbol === 'PRIME' ? nvPrimeHeld : 0)) *
+        prices.ethereum,
       apyBase: apyBase[v.symbol],
       underlyingTokens: [WYLDS.ethereum],
       url: v.url,
