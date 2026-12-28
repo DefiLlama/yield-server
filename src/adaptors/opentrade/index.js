@@ -42,6 +42,15 @@ const BLACKLIST = {
   ],
 };
 
+// Sierra's reserve wallets. The sierra-protocol adapter counts what they hold here as SIERRA,
+// so it is left out of these pools. Not on Plume: SIERRA has no pool there, and what the wallets
+// hold there does not back the other two.
+const SIERRA_WALLETS = [
+  '0x2071D1689D85De2b49004D257f99802A25BF4fe7',
+  '0xf1F925D1F6b36bC9344d6Afe39DC1637b778dE41',
+  '0xBC7C0b1b9C61f35068561077FbaA163707128597',
+];
+
 const convertToAssetsAbi =
   'function convertToAssets(uint256) view returns (uint256)';
 
@@ -93,12 +102,30 @@ const chainPools = async (chain) => {
     ).output.map((o) => o.output);
   const plain = pools.map((target) => ({ target }));
 
-  const [symbols, decimals, assets, totalAssets] = await Promise.all([
+  const sierraWallets = chain === 'plume_mainnet' ? [] : SIERRA_WALLETS;
+  // one block for the total and for what Sierra holds of it
+  const { number: block } = await sdk.api.util.getLatestBlock(chain);
+  const [symbols, decimals, assets, totalAssets, ...sierraShares] = await Promise.all([
     mc('erc20:symbol', plain),
     mc('erc20:decimals', plain),
     mc('address:liquidityAssetAddr', plain),
-    mc('uint256:totalAssets', plain),
+    mc('uint256:totalAssets', plain, block),
+    ...sierraWallets.map((wallet) =>
+      mc('erc20:balanceOf', pools.map((target) => ({ target, params: [wallet] })), block)
+    ),
   ]);
+
+  // null when a wallet could not be read: the pool is then skipped, not counted twice
+  const sierraHeld = pools.map((_, i) =>
+    sierraShares.some((shares) => shares[i] == null)
+      ? null
+      : sierraShares.reduce((sum, shares) => sum + BigInt(shares[i]), 0n)
+  );
+  const sierraAssets = await mc(
+    convertToAssetsAbi,
+    pools.map((target, i) => ({ target, params: [(sierraHeld[i] ?? 0n).toString()] })),
+    block
+  );
 
   const oneShare = pools.map((target, i) => ({
     target,
@@ -131,6 +158,8 @@ const chainPools = async (chain) => {
         !asset ||
         !price ||
         !totalAssets[i] ||
+        sierraHeld[i] === null ||
+        (sierraHeld[i] > 0n && sierraAssets[i] == null) ||
         assetDecimals[i] == null ||
         !assetSymbols[i]
       )
@@ -145,7 +174,10 @@ const chainPools = async (chain) => {
         project,
         symbol: assetSymbols[i],
         poolMeta: symbols[i],
-        tvlUsd: (Number(totalAssets[i]) / 10 ** Number(assetDecimals[i])) * price,
+        tvlUsd:
+          (Number(BigInt(totalAssets[i]) - BigInt(sierraAssets[i] ?? 0)) /
+            10 ** Number(assetDecimals[i])) *
+          price,
         apyBase,
         apyBase7d: compoundedApy(rateNow[i], rate7d[i], 7) ?? undefined,
         // assets one share redeems for, in the asset's own units

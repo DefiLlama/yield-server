@@ -814,6 +814,34 @@ exports.getERC4626Info = async (
   };
 };
 
+// Reads a rate now and `days` ago and returns it with its growth as a compounded
+// yearly rate. A falling rate gives a negative apyBase. `pick` takes the number out
+// of a call with several outputs, eg latestRoundData.
+exports.getRateGrowth = async ({
+  chain,
+  target,
+  abi,
+  params,
+  days = 7,
+  pick = (output) => output,
+}) => {
+  const now = Math.floor(Date.now() / 1000);
+  const [blockNow, blockThen] = await getBlocksByTime(
+    [now, now - days * 86400],
+    chain
+  );
+  const [rate, rateThen] = await Promise.all(
+    [blockNow, blockThen].map(async (block) => {
+      const { output } = await sdk.api.abi.call({ chain, target, abi, params, block });
+      return Number(pick(output));
+    })
+  );
+  if (!(rate > 0 && rateThen > 0))
+    throw new Error(`No rate on ${chain}:${target}: ${rate} now, ${rateThen} before`);
+
+  return { rate, apyBase: ((rate / rateThen) ** (365 / days) - 1) * 100 };
+};
+
 // solana
 exports.getTotalSupply = async (tokenMintAddress) => {
   const rpcUrl = 'https://api.mainnet-beta.solana.com';
