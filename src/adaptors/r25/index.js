@@ -18,7 +18,6 @@ const CONVERT_TO_ASSETS =
 // the four Earn vaults the R25 app lists, and the quarterly vRPC vault, most of whose shares sit in the escrows of the first two
 // `share` is set where the vault keeps its share token in a separate contract
 // `escrow` is set where the vault keeps its assets in an escrow, which can hold shares of the other vaults
-// `mostlyEscrowed` is set where a pool without the escrow subtraction would count most of its TVL twice, so it is dropped then
 const PHAROS_VAULTS = [
   {
     vault: '0xd0428799fbc35557834d33121ba4472692c8908a',
@@ -50,7 +49,6 @@ const PHAROS_VAULTS = [
     vault: '0x94f7ebc6ae0819a4b4e231ae6ddaaf9bfd2a1a86',
     symbol: 'VRPCQ',
     poolMeta: 'VRPC Quarterly',
-    mostlyEscrowed: true,
   },
 ];
 
@@ -178,7 +176,7 @@ const escrowHeldAssets = async (api, pools) => {
         });
       } catch (e) {
         console.error(
-          `r25: escrow shares of ${v.symbol} not subtracted: ${e.message}`
+          `r25: escrow shares of ${v.symbol} not read: ${e.message}`
         );
         return null;
       }
@@ -207,17 +205,15 @@ const pharosPools = async () => {
     )
   );
   if (!pools.some(Boolean)) throw new Error('no vault could be read');
-  // a skipped vault's escrow shares are subtracted too, since its last pool is still served; if the escrow reads fail, the pools are kept as read, except the mostly escrowed one
+  // a skipped vault's escrow shares are subtracted too, since its last pool is still served; a pool whose escrow shares were not read is skipped, as its TVL would count them twice
   const held = await escrowHeldAssets(api, pools).catch((e) => {
-    console.error(`r25: escrow shares not subtracted: ${e.message}`);
-    return PHAROS_VAULTS.map(() => null);
+    console.error(`r25: escrow shares not read: ${e.message}`);
+    return PHAROS_VAULTS.map((v) => (v.escrow ? 0 : null));
   });
   held.forEach((assets, i) => {
     if (assets > 0) pools[i].tvlUsd -= (assets / USDC_UNIT) * usdcPrice;
   });
-  const kept = pools.filter(
-    (p, i) => p && (held[i] !== null || !PHAROS_VAULTS[i].mostlyEscrowed)
-  );
+  const kept = pools.filter((p, i) => p && held[i] !== null);
   if (!kept.length) throw new Error('no vault left without its escrow reads');
   return kept;
 };
