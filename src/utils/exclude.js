@@ -578,6 +578,10 @@ const excludedProtocols = [
   { id: '334', slug: 'mdex' },
   { id: '2695', slug: 'smardex-amm' },
   { id: '7787', slug: 'tizi' }, // stTD vault drained via proxy upgrade 2026-12-25
+  { id: '1786', slug: 'credix' }, // no idle cash left to withdraw, ~0% apy, checked 2026-12-28
+  { id: '2476', slug: 'meme-dollar' }, // PINA collapsed, every pool under $1k, checked 2026-12-28
+  { id: '1924', slug: 'pods-yield' }, // app offline, dust tvl, checked 2026-12-28
+  { id: '1894', slug: 'filet-finance' }, // api down since 2026-12-15
 ];
 
 const excludeAdaptors = excludedProtocols.map((protocol) => protocol.slug);
