@@ -122,13 +122,17 @@ const apy = async () => {
     pricePerShare,
   });
 
+  // weETH on the listed L2s is bridged from Ethereum, so Ethereum totalSupply already includes it (unlisted L2s stay counted here)
+  const bridgedSupply = bridgedWeethPools.reduce((sum, p) => sum + p.supply, 0);
+  const pools = bridgedWeethPools.map(({ supply, ...pool }) => pool);
+
   return [
     {
       pool: weETH,
       chain: 'ethereum',
       project: 'ether.fi-stake',
       symbol: 'weETH',
-      tvlUsd: totalSupply * price,
+      tvlUsd: (totalSupply - bridgedSupply) * price,
       apyBase: apr7d,
       apyBase7d: apr7d,
       apyReward: restakingApy,
@@ -151,7 +155,7 @@ const apy = async () => {
       url: 'https://ether.fi/app/ebtc',
       isIntrinsicSource: true
     },
-    ...bridgedWeethPools,
+    ...pools,
   ];
 };
 
@@ -187,6 +191,7 @@ const getBridgedWeethPools = async ({ apyBase, apyBase7d, apyReward, pricePerSha
       if (!supply || !price) return null;
 
       return {
+        supply: supply / 1e18,
         pool: `${addr}-${chain}`,
         chain,
         project: 'ether.fi-stake',

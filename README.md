@@ -39,7 +39,7 @@ interface Pool {
   tvlUsd: number; // for lending protocols: tvlUsd = totalSupplyUsd - totalBorrowUsd
   apyBase?: number;
   apyReward?: number;
-  pricePerShare?: number; // underlying assets per share (e.g. ERC-4626 convertToAssets / 1 share); NOT a USD price. Omit when not applicable.
+  pricePerShare?: number; // underlying assets per share (e.g. ERC-4626 convertToAssets / 1 share); NOT a USD price, except for a fund, which sends its NAV per share in its own currency. Omit when not applicable.
   rewardTokens?: Array<string>;
   underlyingTokens?: Array<string>;
   poolMeta?: string;
@@ -133,9 +133,12 @@ module.exports = {
   protocolId: '294', // id from https://api.llama.fi/protocols for this adapter's exact slug
   timetravel: false,
   apy: apy, // Main function, returns pools
+  apyWindowDays: 30, // Optional: the days apyBase looks back over (1, 7 or 30). See below
   url: 'https://example.com/pools', // Link to page with pools (Only required if you do not provide url's for each pool)
 };
 ```
+
+If `apyBase` is a trailing rate, for example the growth of the share price over the last 30 days, set `apyWindowDays` to that number of days and send `pricePerShare`. The 7 and 30 day averages are then the growth of `pricePerShare` over those days, because averaging trailing rates again reacts weeks late. Only do this when `apyBase` is the growth of `pricePerShare` and nothing else: leave `apyWindowDays` out for a pool that pays its income out, since its price drops on every payout.
 
 `protocolId` is required and must match the protocol `id` from `https://api.llama.fi/protocols`, using the adapter folder name as the protocol `slug`. Store it as a string. The adapter test fails if the folder name has no exact protocol slug match, if `protocolId` is missing, or if it does not equal the matched protocol's `id`.
 

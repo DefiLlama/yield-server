@@ -1,7 +1,7 @@
 const axios = require('axios');
 const { getPrices } = require('../utils.js');
 
-const API_URL = 'https://api.frankencoin.com';
+const API_URL = 'https://api2026.frankencoin.com';
 const CHAINS = {
   ethereum: 1,
   polygon: 137,
@@ -57,11 +57,9 @@ const getChainName = (chainId) => {
 
 // apy callback function
 const apy = async () => {
-  const savingsByChain = (await axios.get(`${API_URL}/savings/core/info`)).data
-    .status;
-  const savingsItems = Object.values(savingsByChain).flatMap((byModule) =>
-    Object.values(byModule)
-  );
+  const savingsItems = (await axios.get(`${API_URL}/savings`)).data?.modules;
+  if (!Array.isArray(savingsItems) || !savingsItems.length)
+    throw new Error('frankencoin: API returned no savings modules');
 
   const defaultFrankencoin =
     ChainAddressMap['ethereum'].frankencoin.toLowerCase();
@@ -92,10 +90,11 @@ const apy = async () => {
     };
   });
 
-  const openPositions = (await axios.get(`${API_URL}/positions/open`)).data
-    .map;
-  const positionData = Object.values(openPositions).filter(
-    (pos) => pos.version === 2
+  const positions = (await axios.get(`${API_URL}/positions`)).data;
+  if (!Array.isArray(positions) || !positions.length)
+    throw new Error('frankencoin: API returned no positions');
+  const positionData = positions.filter(
+    (pos) => pos.version === 2 && !pos.closed && !pos.denied
   );
 
   const collateralAddresses = [

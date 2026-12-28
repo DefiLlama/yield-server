@@ -12,6 +12,8 @@
  */
 
 const axios = require('axios');
+const utils = require('../utils');
+const { withCacheBust } = require('../../utils/llamaApi');
 
 const API_BASE = 'https://dorkfi-api.nautilus.sh';
 const NETWORK = { algorand: 'algorand-mainnet', voi: 'voi-mainnet' };
@@ -115,6 +117,13 @@ const MARKET_COINGECKO_IDS = {
   3212771255: 'coingecko:folks',
 };
 
+// DorkFi's oracle has quoted the wrapped-ALGO market at ~$96.6 per ALGO since
+// 2026-12-08, so the API's market TVL is ~900x too high. The wrapper holds
+// ALGO 1:1 (6 decimals), so value it at the DefiLlama ALGO price instead.
+const LLAMA_PRICED_MARKETS = {
+  3207744109: { coin: 'coingecko:algorand', decimals: 6 },
+};
+
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 async function fetchMarketData(chain) {
@@ -132,6 +141,22 @@ async function fetchMarketData(chain) {
       `DorkFi market data unavailable for ${chain}: ${error.message}`
     );
     return [];
+  }
+}
+
+async function fetchLlamaPrices() {
+  const coins = Object.values(LLAMA_PRICED_MARKETS).map((m) => m.coin);
+  try {
+    const { data } = await axios.get(
+      utils.getPriceApiUrl(
+        withCacheBust(`/prices/current/${coins.join(',')}`)
+      ),
+      { timeout: REQUEST_TIMEOUT_MS }
+    );
+    return data.coins || {};
+  } catch (error) {
+    console.warn(`DorkFi llama prices unavailable: ${error.message}`);
+    return {};
   }
 }
 
@@ -213,6 +238,17 @@ function getUnderlyingTokens(market) {
   return [MARKET_COINGECKO_IDS[market.marketId] || String(market.marketId)];
 }
 
+// Returns null when the market should be priced by DefiLlama but no price is
+// available, so the caller skips it rather than publish the oracle value.
+function getTotalSupplyUsd(market, apiTvl, llamaPrices) {
+  const llama = LLAMA_PRICED_MARKETS[market.marketId];
+  if (!llama) return Number(apiTvl) || 0;
+  const price = llamaPrices[llama.coin]?.price;
+  if (!price) return null;
+  const { totalDep } = getIndexedBalances(market);
+  return (totalDep / 10 ** llama.decimals) * price;
+}
+
 function getUsdValues(market, totalSupplyUsd) {
   const { totalDep, totalBor } = getIndexedBalances(market);
   const utilization = totalDep === 0 ? 0 : totalBor / totalDep;
@@ -229,6 +265,7 @@ function getUsdValues(market, totalSupplyUsd) {
 
 const apy = async () => {
   const results = [];
+  const llamaPrices = await fetchLlamaPrices();
 
   for (const chain of ['algorand', 'voi']) {
     const [markets, tvlMap] = await Promise.all([
@@ -246,7 +283,15 @@ const apy = async () => {
         continue;
       }
 
-      const totalSupplyUsd = Number(tvlMap[key]) || 0;
+      const totalSupplyUsd = getTotalSupplyUsd(
+        market,
+        tvlMap[key],
+        llamaPrices
+      );
+      if (totalSupplyUsd === null) {
+        console.warn(`DorkFi price missing for ${chain} market ${key}`);
+        continue;
+      }
       const { totalBorrowUsd, availableLiquidityUsd } = getUsdValues(
         market,
         totalSupplyUsd

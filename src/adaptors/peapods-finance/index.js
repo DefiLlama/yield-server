@@ -331,10 +331,9 @@ async function main() {
       const compoundPeriods = Math.floor(31557600 / secondsPerBlock);
       const supplierApy =
         Math.pow(1 + supplierApr / compoundPeriods, compoundPeriods) - 1;
-      const tvlToken = totalAssetToken;
-      const borrowToken = totalBorrowToken;
-      const tvlUsd = tvlToken * assetPrice;
-      const totalBorrowUsd = borrowToken * assetPrice;
+      const totalSupplyUsd = totalAssetToken * assetPrice;
+      const totalBorrowUsd = totalBorrowToken * assetPrice;
+      const tvlUsd = totalSupplyUsd - totalBorrowUsd;
       return {
         pool: lp.lendingPair,
         chain: chainKey,
@@ -346,8 +345,8 @@ async function main() {
         underlyingTokens: [lp.assetAddr],
         rewardTokens: [],
         poolMeta: pairName,
-        totalSupplyUsd: tvlUsd,
-        totalBorrowUsd: totalBorrowUsd,
+        totalSupplyUsd,
+        totalBorrowUsd,
         url: `https://beta.peapods.finance/pod/${chainConfig.chainId}/${lp.pod}`,
         borrowable: true,
       };

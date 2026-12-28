@@ -95,12 +95,13 @@ const getExpiredPTAddresses = async (ptMarkets, chain) => {
   return expired;
 };
 
-// Allowed adapter types for Vault V2
-// Vault V2 only allocates to Vault V1 (MetaMorpho) and Market V1
+// Allowed adapter types for Vault V2.
+// Vault V2 allocates to Vault V1 (MetaMorpho), Market V1, and Midnight fixed-rate markets.
 const ALLOWED_ADAPTER_TYPES = [
   'morpho_vault_v1',
   'morpho_market_v1',
   'morpho_market_v1_v2',
+  'midnight',
 ];
 
 // The REST API serves no warnings. These listed vaults carry Morpho's
@@ -115,8 +116,16 @@ const isDepositDisabled = (address) =>
 
 const MIN_MERKL_WHITELIST_ELIGIBLE_TVL_USD = 100_000;
 
+// A whitelist is flagged either in the identifier or as a campaign's
+// params.whitelist (e.g. the Arc Galaxy USDC vault campaign pays one address).
+const isWhitelistCampaign = (opportunity) =>
+  /WHITELIST_CAMPAIGN$/i.test(opportunity?.identifier || '') ||
+  (opportunity?.campaigns || []).some(
+    (c) => (c?.params?.whitelist || []).length > 0
+  );
+
 const keepMorphoMerklOpportunity = (opportunity) => {
-  if (!/WHITELIST_CAMPAIGN$/i.test(opportunity?.identifier || '')) return true;
+  if (!isWhitelistCampaign(opportunity)) return true;
   const eligibleTvlUsd = Number(opportunity.tvl);
   return (
     Number.isFinite(eligibleTvlUsd) &&

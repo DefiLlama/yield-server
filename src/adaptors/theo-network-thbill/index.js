@@ -61,13 +61,13 @@ const apy = async () => {
 
   const apyBase7dRaw =
     rate7dNum > 0
-      ? ((rateNowNum - rate7dNum) / rate7dNum) * (365 / 7) * 100
+      ? ((rateNowNum / rate7dNum) ** (365 / 7) - 1) * 100
       : null;
   const apyBase7d = Number.isFinite(apyBase7dRaw) ? apyBase7dRaw : null;
 
   const apyBaseRaw =
     rate30dNum > 0
-      ? ((rateNowNum - rate30dNum) / rate30dNum) * (365 / 30) * 100
+      ? ((rateNowNum / rate30dNum) ** (365 / 30) - 1) * 100
       : null;
   const apyBase = Number.isFinite(apyBaseRaw) ? apyBaseRaw : null;
 
@@ -100,6 +100,7 @@ const apy = async () => {
 module.exports = {
   protocolId: '6702',
   timetravel: false,
+  apyWindowDays: 30,
   apy,
   url: 'https://app.theo.xyz',
 };

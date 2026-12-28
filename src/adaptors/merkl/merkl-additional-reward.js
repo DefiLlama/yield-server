@@ -6,12 +6,27 @@ const {
   isNonTokenReward,
 } = require('./merkl-client');
 
-const getChainAliases = (canonical) => chainAliases[canonical] || [canonical];
+const { formatChain } = require('../utils');
+
+// Adapters call this with either the raw chain key or its formatChain name
+// (`bsc` or `Binance`, `optimism` or `OP Mainnet`), so index both.
+const getChainAliases = (canonical) => {
+  const aliases = chainAliases[canonical] || [canonical];
+  return [
+    ...new Set([
+      ...aliases,
+      ...aliases.map((alias) => formatChain(alias).toLowerCase()),
+    ]),
+  ];
+};
 
 // Merkl exposes an `action` per opportunity: BORROW, LEND, POOL, HOLD, DROP.
 // BORROW campaigns reward borrowers (→ apyRewardBorrow); everything else
-// rewards holders/suppliers/LPs (→ apyReward).
-const isBorrowAction = (opportunity) => opportunity.action === 'BORROW';
+// rewards holders/suppliers/LPs (→ apyReward). MORPHOCOLLATERAL campaigns score
+// deposited collateral and need no borrow, but Merkl labels most of them BORROW
+// (some LEND), so they always count as supply.
+const isBorrowAction = (opportunity) =>
+  opportunity.action === 'BORROW' && opportunity.type !== 'MORPHOCOLLATERAL';
 
 // Merkl spawns a sub-campaign for every forwarder it recognises (Curve gauges,
 // Pendle SY/LP/YT, vault wrappers) and lists each one as its own opportunity

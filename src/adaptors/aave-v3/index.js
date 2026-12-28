@@ -12,12 +12,6 @@ const {
 } = require('./native-rewards');
 const { isAaveMerklOpportunityEligible } = require('./merkl-rewards');
 
-const {
-  AptosProvider,
-  UiPoolDataProviderClient,
-  DEFAULT_MAINNET_CONFIG,
-} = require('@aave/aave-v3-aptos-ts-sdk');
-
 const GHO = '0x40D16FC0246aD3160Ccc09B8D0D3A2cD28aE6C2f';
 const SGHO = '0xE1753F2e00940cC31213dd92013cF019DFE4ca1d';
 const UMBRELLA_STAKE_TOKENS = [
@@ -263,65 +257,6 @@ const getApy = async (market) => {
   return pools;
 };
 
-const RAY = 10n ** 27n;
-
-const getApyAptos = async () => {
-  const provider = AptosProvider.fromConfig(DEFAULT_MAINNET_CONFIG);
-  const client = new UiPoolDataProviderClient(provider);
-  const { reservesData, baseCurrencyData } = await client.getReservesData();
-
-  const marketRefDecimals = baseCurrencyData.marketReferenceCurrencyDecimals;
-  const marketRefPriceUsd =
-    Number(baseCurrencyData.marketReferenceCurrencyPriceInUsd) /
-    10 ** baseCurrencyData.networkBaseTokenPriceDecimals;
-
-  return reservesData
-    .filter((r) => r.isActive)
-    .map((r) => {
-      const priceUsd =
-        (Number(r.priceInMarketReferenceCurrency) / marketRefDecimals) *
-        marketRefPriceUsd;
-      if (!priceUsd) return null;
-
-      const availableLiquidity =
-        Number(r.availableLiquidity) / 10 ** r.decimals;
-      const totalVariableDebt =
-        Number((r.totalScaledVariableDebt * r.variableBorrowIndex) / RAY) /
-        10 ** r.decimals;
-
-      const totalSupplyUsd = (availableLiquidity + totalVariableDebt) * priceUsd;
-      const totalBorrowUsd = totalVariableDebt * priceUsd;
-      const tvlUsd = totalSupplyUsd - totalBorrowUsd;
-      const borrowCapUsd = Number(r.borrowCap) * priceUsd;
-      const hasBorrowCap = Number(r.borrowCap) > 0;
-      const supplyCap = Number(r.supplyCap);
-      const availableBorrowUsd = hasBorrowCap
-        ? Math.max(Math.min(tvlUsd, borrowCapUsd - totalBorrowUsd), 0)
-        : tvlUsd;
-
-      return {
-        pool: `${r.aTokenAddress}-aptos`.toLowerCase(),
-        chain: 'Aptos',
-        project: 'aave-v3',
-        symbol: r.symbol,
-        tvlUsd,
-        apyBase: (Number(r.liquidityRate) / 10 ** 27) * 100,
-        underlyingTokens: [r.underlyingAsset],
-        totalSupplyUsd,
-        ...(supplyCap > 0 && { supplyCapUsd: supplyCap * priceUsd }),
-        totalBorrowUsd,
-        availableBorrowUsd,
-        apyBaseBorrow: Number(r.variableBorrowRate) / 1e25,
-        borrowToken: r.underlyingAsset,
-        ltv: Number(r.baseLTVasCollateral) / 10000,
-        url: `https://aptos.aave.com/reserve-overview/?underlyingAsset=${r.underlyingAsset}&marketName=aptos`,
-        borrowable: r.borrowingEnabled,
-        frozen: r.isFrozen || r.isPaused,
-      };
-    })
-    .filter(Boolean);
-};
-
 const sGho = async () => {
   const [sghoTotalAssets, sghoTargetRate, ghoPrice] = await Promise.all([
     sdk.api.abi.call({
@@ -513,9 +448,7 @@ const correctCeloAaveMerklRewards = async (pools) => {
 const apy = async () => {
   nativeRewardsByPool.clear();
   const pools = await Promise.allSettled(
-    Object.keys(protocolDataProviders)
-      .map(async (market) => getApy(market))
-      .concat([getApyAptos()])
+    Object.keys(protocolDataProviders).map(async (market) => getApy(market))
   );
 
   const aavePools = pools

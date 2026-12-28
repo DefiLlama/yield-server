@@ -81,6 +81,15 @@ const main = async () => {
     return expiry > Date.now();
   });
 
+  // remove matured Morpho Midnight pools (maturity date is in poolMeta)
+  data = data.filter((p) => {
+    if (p.project !== 'morpho-midnight') return true;
+    const match = p.poolMeta?.match(/Maturing On (\d{4})-(\d{2})-(\d{2})/);
+    if (!match) return true;
+    const maturity = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+    return maturity > Date.now();
+  });
+
   // remove past Merkl pools
   data = data.filter((p) => !(p.project === 'merkl' && p.poolMeta === 'past'));
 

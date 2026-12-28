@@ -10,6 +10,7 @@ const fileSet = new Set();
     dir !== 'test.js' &&
     dir !== 'utils.js' &&
     dir !== 'checkStablecoin.js' &&
+    dir !== 'mintIncome.js' &&
     dir !== 'package.json' &&
     dir !== 'package-lock.json'
   )

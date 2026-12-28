@@ -1,59 +1,69 @@
-const { request, gql } = require('graphql-request');
 const sdk = require('@defillama/sdk');
 const utils = require('../utils');
 
 const PROJECT = 'fluxion-network';
 const CHAIN = 'mantle';
 const SDK_CHAIN = 'mantle';
+const CHAIN_ID = 5000;
+const PROTOCOL = 'v3';
+const API_URL = 'https://fluxion-graph-cache-service-production.up.railway.app';
+const MIN_TVL_USD = 10000;
 
-const SUBGRAPH_URL =
-  'https://subgraph-api.mantle.xyz/api/public/346c94bd-5254-48f7-b71c-c7fa427ae0a8/subgraphs/uni-v3/v0.0.1/gn';
-
-const poolsQuery = gql`
-  query getPools($first: Int!, $skip: Int!) {
-    pools(
-      first: $first
-      skip: $skip
-      orderBy: totalValueLockedUSD
-      orderDirection: desc
-      where: { totalValueLockedUSD_gt: "1000" }
-    ) {
-      id
-      token0 {
-        id
-        symbol
-        decimals
-      }
-      token1 {
-        id
-        symbol
-        decimals
-      }
-      feeTier
-      totalValueLockedUSD
-      volumeUSD
-      poolDayData(first: 8, orderBy: date, orderDirection: desc) {
-        date
-        volumeUSD
-      }
-    }
-  }
-`;
+async function getApi(path, params) {
+  const query = new URLSearchParams(params).toString();
+  return utils.getData(
+    query ? `${API_URL}${path}?${query}` : `${API_URL}${path}`
+  );
+}
 
 async function fetchAllPools() {
   const allPools = [];
-  let skip = 0;
-  const first = 1000;
+  let cursor;
+  let snapshot;
+  let total;
 
-  while (true) {
-    const { pools } = await request(SUBGRAPH_URL, poolsQuery, { first, skip });
-    if (pools.length === 0) break;
-    allPools.push(...pools);
-    if (pools.length < first) break;
-    skip += first;
+  do {
+    const params = {
+      chainId: CHAIN_ID,
+      protocol: PROTOCOL,
+      search: '',
+      sortBy: 'address',
+      order: 'asc',
+      limit: 500,
+    };
+    if (cursor) params.cursor = cursor;
+
+    const { data, meta } = await getApi('/api/pools', params);
+    if (snapshot && meta.snapshot !== snapshot) {
+      throw new Error(
+        'fluxion-network: pool catalog snapshot changed during pagination'
+      );
+    }
+    snapshot = meta.snapshot;
+    total = meta.total;
+    allPools.push(...data);
+    cursor = meta.nextCursor;
+  } while (cursor);
+
+  if (allPools.length !== total) {
+    throw new Error(
+      `fluxion-network: expected ${total} pools, received ${allPools.length}`
+    );
   }
-
   return allPools;
+}
+
+async function fetchPoolHistory(pool, today) {
+  const { data } = await getApi(
+    `/api/pools/${pool.address.toLowerCase()}/daily`,
+    {
+      chainId: CHAIN_ID,
+      protocol: PROTOCOL,
+      from: today - 7 * 86400,
+      to: today,
+    }
+  );
+  return Array.isArray(data) ? data : [];
 }
 
 // with the fee switch on, the pool sends 1/feeProtocol of each swap fee to the
@@ -76,48 +86,63 @@ const getLpFeeShares = async (poolIds) => {
 };
 
 async function apy() {
-  const pools = await fetchAllPools();
   const today = Math.floor(Date.now() / 1000 / 86400) * 86400;
+  const pools = (await fetchAllPools()).filter((pool) => {
+    const tvlUsd = Number(pool.tvlUsd);
+    return Number.isFinite(tvlUsd) && tvlUsd >= MIN_TVL_USD;
+  });
+  const histories = await Promise.allSettled(
+    pools.map((pool) => fetchPoolHistory(pool, today))
+  );
 
-  let formatted = pools
-    .map((pool) => {
-      const tvlUsd = Number(pool.totalValueLockedUSD) || 0;
-      if (tvlUsd < 10000) return null;
-
-      const dayData = (pool.poolDayData || []).filter(
-        (d) => d.date < today && d.date >= today - 7 * 86400
+  let formatted = [];
+  pools.forEach((pool, i) => {
+    const history = histories[i];
+    if (history.status === 'rejected') {
+      console.log(
+        `${PROJECT}: daily history failed for ${pool.address}`,
+        history.reason?.message ?? history.reason
       );
-      const volumeUsd1d =
-        Number(dayData.find((d) => d.date === today - 86400)?.volumeUSD) || 0;
-      const volumeUsd7d = dayData.reduce(
-        (sum, d) => sum + (Number(d.volumeUSD) || 0),
-        0
-      );
+      return;
+    }
 
-      const feeRate = Number(pool.feeTier) / 1e6;
-      const apyBase =
-        tvlUsd > 0 ? ((volumeUsd1d * feeRate * 365) / tvlUsd) * 100 : 0;
-      const apyBase7d = ((volumeUsd7d * feeRate * 52) / tvlUsd) * 100;
+    const dayData = history.value.filter(
+      (d) =>
+        Number(d.timestamp) < today && Number(d.timestamp) >= today - 7 * 86400
+    );
+    const volumeUsd1d =
+      Number(
+        dayData.find((d) => Number(d.timestamp) === today - 86400)?.volumeUsd
+      ) || 0;
+    const volumeUsd7d = dayData.reduce(
+      (sum, d) => sum + (Number(d.volumeUsd) || 0),
+      0
+    );
 
-      return {
-        pool: pool.id.toLowerCase(),
-        chain: utils.formatChain(CHAIN),
-        project: PROJECT,
-        symbol: `${pool.token0.symbol}-${pool.token1.symbol}`,
-        tvlUsd,
-        apyBase,
-        apyBase7d,
-        underlyingTokens: [
-          pool.token0.id.toLowerCase(),
-          pool.token1.id.toLowerCase(),
-        ],
-        poolMeta: `${Number(pool.feeTier) / 10000}%`,
-        url: `https://app.fluxion.network/pool/${pool.id}`,
-        volumeUsd1d: volumeUsd1d,
-        volumeUsd7d: volumeUsd7d,
-      };
-    })
-    .filter(Boolean);
+    const tvlUsd = Number(pool.tvlUsd);
+    const feeRate = Number(pool.feeTier) / 1e6;
+    const apyBase =
+      tvlUsd > 0 ? ((volumeUsd1d * feeRate * 365) / tvlUsd) * 100 : 0;
+    const apyBase7d = ((volumeUsd7d * feeRate * 52) / tvlUsd) * 100;
+
+    formatted.push({
+      pool: pool.address.toLowerCase(),
+      chain: utils.formatChain(CHAIN),
+      project: PROJECT,
+      symbol: `${pool.token0.symbol}-${pool.token1.symbol}`,
+      tvlUsd,
+      apyBase,
+      apyBase7d,
+      underlyingTokens: [
+        pool.token0.address.toLowerCase(),
+        pool.token1.address.toLowerCase(),
+      ],
+      poolMeta: `${Number(pool.feeTier) / 10000}%`,
+      url: `https://app.fluxion.network/pool/${pool.address}`,
+      volumeUsd1d,
+      volumeUsd7d,
+    });
+  });
 
   const lpFeeShares = await getLpFeeShares(formatted.map((p) => p.pool));
   formatted = formatted
