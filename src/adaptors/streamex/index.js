@@ -48,7 +48,12 @@ const findPayoutShare = async (fromBlock, toBlock) => {
     fromBlock,
     toBlock,
   });
-  const mints = logs.filter(({ args }) => args.from === ZERO);
+  // newest first, so the last payout wins when the range holds two
+  const mints = logs
+    .filter(({ args }) => args.from === ZERO)
+    .sort(
+      (a, b) => b.blockNumber - a.blockNumber || b.logIndex - a.logIndex
+    );
   for (const hash of new Set(mints.map((log) => log.transactionHash))) {
     const receipts = mints.filter((log) => log.transactionHash === hash);
     if (receipts.length < MIN_RECEIVERS) continue;
