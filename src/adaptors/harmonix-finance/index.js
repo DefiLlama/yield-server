@@ -61,6 +61,36 @@ const assets = {
   }
 };
 
+// ERC4626 vaults on hyperliquid: the API stopped updating their apy and price_per_share on 2026-09-09
+const erc4626Vaults = [
+  '0xfde5b0626fc80e36885e2fa9cd5ad9d7768d725c', // HYPE
+  '0x1368ee9d1212ae5b26ff166049220051a9eebc42', // kHYPE
+];
+const APY_WINDOW_DAYS = 30;
+
+// share price growth in the vault's own asset, so kHYPE staking yield is not included
+const getSharePriceApy = async (vault, chain) => {
+  const now = Math.floor(Date.now() / 1000);
+  const blocks = await utils.getBlocksByTime(
+    [now, now - APY_WINDOW_DAYS * 86400],
+    chain
+  );
+  const [priceNow, pricePast] = await Promise.all(
+    blocks.map((block) =>
+      sdk.api.abi.call({
+        target: vault,
+        abi: 'function convertToAssets(uint256) view returns (uint256)',
+        params: ['1000000000000000000'],
+        chain,
+        block,
+      })
+    )
+  );
+  return (
+    ((priceNow.output / pricePast.output) ** (365 / APY_WINDOW_DAYS) - 1) * 100
+  );
+};
+
 const getApy = async () => {
   const response = await axios.get('https://api.harmonix.fi/api/v1/vaults/', {
     headers: {
@@ -115,13 +145,17 @@ const getApy = async () => {
         }  
       }
 
+      const apyBase = erc4626Vaults.includes(v.contract_address.toLowerCase())
+        ? await getSharePriceApy(v.contract_address, chainId)
+        : v.apy;
+
       return {
         pool: v.contract_address, // unique identifier for the pool
         chain: chainId || null, // map chain name to chain ID
         project: 'harmonix-finance', // project slug
         symbol: v.vault_currency,
         tvlUsd, // total value locked in USD
-        apyBase: v.apy, // APY from the vault
+        apyBase,
         apyReward: 0, // hardcoded for now
         rewardTokens: [], // hardcoded for now
         url: `https://app.harmonix.fi/vaults/${v.slug}`, // URL to the vault
