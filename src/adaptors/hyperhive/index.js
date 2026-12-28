@@ -18,12 +18,12 @@ const apy = async () => {
 
   const priceKeys = [
     ...new Set(
-      markets.map((market) => `${market.chain}:${market.asset}`.toLowerCase()),
+      markets.map((market) => `${market.chain}:${market.asset}`.toLowerCase())
     ),
   ];
 
   const { coins } = await utils.getPriceApiData(
-    `/prices/current/${priceKeys.join(',')}`,
+    `/prices/current/${priceKeys.join(',')}`
   );
 
   return markets
@@ -45,11 +45,11 @@ const apy = async () => {
         project: 'hyperhive',
         symbol: utils.formatSymbol(market.assetSymbol),
         tvlUsd: totalAssets * coin.price,
-        apyBase: Number(market.apyBase) / 100 || null,
+        apyBase: Number(market.apyBase) / 100,
         apyReward: Number(market.apyReward) / 100,
         underlyingTokens: [asset],
         rewardTokens: market.rewardTokens.map((address) =>
-          address.toLowerCase(),
+          address.toLowerCase()
         ),
         token,
         url: market.url,
