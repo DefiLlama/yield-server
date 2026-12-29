@@ -56,7 +56,14 @@ const pool = async ({ chain, vault, usdc, issuer }) => {
   };
 };
 
-const apy = async () => Promise.all(VAULTS.map(pool));
+// One vault failing (e.g. its NAV report is stale) must not drop the other.
+const apy = async () => {
+  const results = await Promise.allSettled(VAULTS.map(pool));
+  const pools = results.filter((r) => r.status === 'fulfilled').map((r) => r.value);
+  for (const r of results) if (r.status === 'rejected') console.error(`drakewell-usddw: ${r.reason?.message}`);
+  if (!pools.length) throw results[0].reason;
+  return pools;
+};
 
 module.exports = {
   protocolId: '8861',
