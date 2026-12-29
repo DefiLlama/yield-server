@@ -82,7 +82,7 @@ function collectRewardAddrs(node, out) {
 }
 
 // Stellar (Soroban) Upshift vaults curated by Gami Labs. The August Digital API serves
-// both TVL (USD) and the reported target APY for these vaults.
+// TVL (USD), historical share-price APY, and campaign top-up APY for these vaults.
 const AUGUST_API =
   'https://api.augustdigital.io/api/v1/tokenized_vault?status=active&load_subaccounts=false&load_snapshots=false';
 const STELLAR_VAULT_ADDRESSES = [
@@ -403,7 +403,7 @@ async function processSpectra(sdkChain, vaults) {
   }).filter(Boolean);
 }
 
-// Stellar vaults: pull TVL (USD) and the reported target APY from the August Digital API,
+// Stellar vaults: pull TVL (USD) and the August horizon/campaign APY split,
 // matched by Soroban contract address. Reported under the gami-labs project.
 async function processStellar() {
   let vaults;
@@ -428,6 +428,12 @@ async function processStellar() {
 
     const meta = v.stellar_vault_metadata || {};
     const reportedApy = v.reported_apy?.apy; // decimal fraction, e.g. 0.07 = 7%
+    // Index historical_apy only with a positive integer horizon.
+    const horizon = v.default_apy_horizon;
+    const histApy =
+      Number.isInteger(horizon) && horizon > 0 ? v.historical_apy?.[horizon] : undefined;
+    const histValid = Number.isFinite(histApy);
+    const campaignApy = v.campaign_apy; // already in percent
 
     // pricePerShare is read on-chain (Soroban has no historical reads, so this is
     // best-effort: publish without it if the RPC is unavailable).
@@ -438,18 +444,30 @@ async function processStellar() {
       // ignore — pricePerShare is optional
     }
 
-    return {
+    const pool = {
       pool: `${addr}-stellar`.toLowerCase(),
       chain: formatChain('stellar'),
       project: 'gami-labs',
       symbol: v.receipt_token_symbol || meta.deposit_token_symbol,
       tvlUsd,
-      apyBase: (reportedApy != null ? reportedApy : 0) * 100,
       pricePerShare,
       underlyingTokens: meta.deposit_token_address ? [meta.deposit_token_address] : undefined,
       poolMeta: v.vault_name,
       url: `https://gamilabs.io/vaults/100148/${addr}`,
     };
+    if (histValid) {
+      pool.apyBase = histApy * 100;
+      // Campaigns pay the vault underlying; August rewards carry only a symbol.
+      const rewardToken = meta.deposit_token_address;
+      if (campaignApy != null && Number.isFinite(campaignApy) && campaignApy > 0 && rewardToken) {
+        pool.apyReward = campaignApy;
+        pool.rewardTokens = [rewardToken];
+      }
+    } else {
+      // No horizon history: publish the all-in reported target without a split.
+      pool.apy = (reportedApy != null && Number.isFinite(reportedApy) ? reportedApy : 0) * 100;
+    }
+    return pool;
   }));
 
   return pools.filter(Boolean);
