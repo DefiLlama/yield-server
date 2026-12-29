@@ -643,12 +643,39 @@ const supplyReaders = {
   },
 };
 
-const getEvmSupply = async (address, chain) => {
-  const [supply, decimals] = await Promise.all([
-    readSoon(() => sdk.api.erc20.totalSupply({ target: address, chain })),
+// Raw units, so 18-decimal supplies stay exact; never below zero.
+const circulatingUnits = (supply, inventory) => {
+  const held = BigInt(supply) - BigInt(inventory);
+  return held < 0n ? 0n : held;
+};
+
+const getEvmSupply = async (address, chain, payer) => {
+  // Same block for both reads, as getReceipts does.
+  const exclude = payer && chain === CHAIN;
+  const block = exclude ? await getLatestBlock() : undefined;
+  const [supply, decimals, inventory] = await Promise.all([
+    readSoon(() =>
+      sdk.api.erc20.totalSupply({ target: address, chain, block })
+    ),
     readSoon(() => sdk.api.erc20.decimals(address, chain)),
+    // Tokens the issuer still holds are not invested.
+    exclude
+      ? readSoon(() =>
+          sdk.api.erc20.balanceOf({
+            target: address,
+            owner: payer,
+            chain,
+            block,
+          })
+        )
+      : { output: 0 },
   ]);
-  return Number(supply.output) / 10 ** Number(decimals.output);
+  if (!exclude)
+    return Number(supply.output) / 10 ** Number(decimals.output);
+  return (
+    Number(circulatingUnits(supply.output, inventory.output)) /
+    10 ** Number(decimals.output)
+  );
 };
 
 // funds: { symbol, address } on Ethereum, where the income is read, and
@@ -656,7 +683,8 @@ const getEvmSupply = async (address, chain) => {
 //                same income
 //   dividends    contract that emits DividendDistributed; without it the
 //                token's own transfers are read
-//   payer        wallet the income is sent from, when it is not a mint
+//   payer        wallet the income is sent from, when it is not a mint.
+//                Ethereum TVL leaves out the tokens it still holds
 //   paysAhead    see windowYield
 //   payDays      [first, last] day of the month a monthly payer pays on
 //   sinceLastPayout  a monthly payout holds the days since the one before it,
@@ -674,11 +702,12 @@ const getMintIncomePools = async (project, funds) => {
     funds.flatMap(tokensOf).map(([chain, address]) => `${chain}:${address}`)
   );
 
-  const getTvl = async ([chain, address]) => {
+  const getTvl = async (payer, [chain, address]) => {
     const price = prices[`${chain}:${address}`]?.price;
     if (!price) throw new Error(`no price on ${chain}`);
     return (
-      (await (supplyReaders[chain] ?? getEvmSupply)(address, chain)) * price
+      (await (supplyReaders[chain] ?? getEvmSupply)(address, chain, payer)) *
+      price
     );
   };
 
@@ -691,7 +720,7 @@ const getMintIncomePools = async (project, funds) => {
     const tokens = tokensOf(fund);
     const [income, ...tvls] = await Promise.allSettled([
       getYield(fund, now),
-      ...tokens.map(getTvl),
+      ...tokens.map((token) => getTvl(fund.payer, token)),
     ]);
     if (!Number.isFinite(income.value)) {
       skip('no readable payout', income);
@@ -1064,6 +1093,24 @@ if (require.main === module) {
     const answers = [rpcs.refuses, rpcs.hangs, rpcs.answers];
     assert.deepStrictEqual(await readSoon(() => answers.shift()('ok')), ['ok']);
     await assert.rejects(readSoon(rpcs.refuses), /range too wide/);
+    // payer inventory is left out of circulating supply, never below zero
+    assert.strictEqual(
+      circulatingUnits(
+        '112111435630000000000000000',
+        '100000000000000000000000000'
+      ),
+      12111435630000000000000000n
+    );
+    near(
+      Number(
+        circulatingUnits(
+          '112111435630000000000000000',
+          '100000000000000000000000000'
+        )
+      ) / 1e18,
+      12111435.63
+    );
+    assert.strictEqual(circulatingUnits(100n, 150n), 0n);
     console.log('ok');
   })();
 }
