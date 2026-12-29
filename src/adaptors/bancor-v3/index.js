@@ -14,7 +14,11 @@ const apy = async () => {
       project: 'bancor-v3',
       chain: utils.formatChain('ethereum'),
       symbol: pool.name,
-      tvlUsd: Number(pool.stakedBalance.usd),
+      // stakedBalance is what LPs are owed, the vault can hold less than that
+      tvlUsd: Math.min(
+        Number(pool.stakedBalance.usd),
+        Number(pool.liquidity.usd)
+      ),
       apyBase: Number.isFinite(apy) ? apy : 0,
 
       underlyingTokens: [pool.poolDltId],
