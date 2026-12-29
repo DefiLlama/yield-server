@@ -30,28 +30,38 @@ async function readMarkets() {
 const axios = require('axios');
 const markets = require('./markets.json');
 
+// Skip a pool that fails a check rather than stopping every market.
 function readBalances(rows) {
-  return markets.map(({ poolId, address, nft, unit }) => {
-    const matches = rows.filter(row => row.address === address &&
-      row.asset_list?.some(a => a.policy_id + a.asset_name === nft && a.quantity === '1'));
-    if (matches.length !== 1) throw new Error('Surf Lending: missing or duplicate pool ' + poolId);
-    const row = matches[0];
-    const datum = row.inline_datum.value;
-    const [ref, supply, debt, reserve, shares] = datum.fields;
-    const [hash, index] = ref.fields;
-    if (datum.constructor !== 0 || datum.fields.length !== 5 || ref.constructor !== 0 ||
-        ref.fields.length !== 2 || hash.bytes + ':' + index.int !== poolId ||
-        ![supply, debt, reserve, shares].every(x => Number.isSafeInteger(x.int) && x.int >= 0) ||
-        debt.int > supply.int)
-      throw new Error('Surf Lending: invalid pool datum ' + poolId);
-
-    // ADA pools carry an extra 2 ADA in the script output.
-    const held = unit === 'lovelace' ? BigInt(row.value) - 2000000n :
-      BigInt(row.asset_list.find(a => a.policy_id + a.asset_name === unit)?.quantity ?? '0');
-    if (held !== BigInt(supply.int) - BigInt(debt.int) + BigInt(reserve.int))
-      throw new Error('Surf Lending: inconsistent pool balance ' + poolId);
-    return { poolId, unit, supplied: supply.int, borrowed: debt.int };
+  return markets.flatMap((market) => {
+    try {
+      return [readBalance(rows, market)];
+    } catch (error) {
+      console.error(error.message);
+      return [];
+    }
   });
+}
+
+function readBalance(rows, { poolId, address, nft, unit }) {
+  const matches = rows.filter(row => row.address === address &&
+    row.asset_list?.some(a => a.policy_id + a.asset_name === nft && a.quantity === '1'));
+  if (matches.length !== 1) throw new Error('Surf Lending: missing or duplicate pool ' + poolId);
+  const row = matches[0];
+  const datum = row.inline_datum.value;
+  const [ref, supply, debt, reserve, shares] = datum.fields;
+  const [hash, index] = ref.fields;
+  if (datum.constructor !== 0 || datum.fields.length !== 5 || ref.constructor !== 0 ||
+      ref.fields.length !== 2 || hash.bytes + ':' + index.int !== poolId ||
+      ![supply, debt, reserve, shares].every(x => Number.isSafeInteger(x.int) && x.int >= 0) ||
+      debt.int > supply.int)
+    throw new Error('Surf Lending: invalid pool datum ' + poolId);
+
+  // ADA pools carry an extra 2 ADA in the script output.
+  const held = unit === 'lovelace' ? BigInt(row.value) - 2000000n :
+    BigInt(row.asset_list.find(a => a.policy_id + a.asset_name === unit)?.quantity ?? '0');
+  if (held !== BigInt(supply.int) - BigInt(debt.int) + BigInt(reserve.int))
+    throw new Error('Surf Lending: inconsistent pool balance ' + poolId);
+  return { poolId, unit, supplied: supply.int, borrowed: debt.int };
 }
 
 const apy = async () => {
@@ -72,16 +82,22 @@ const apy = async () => {
       poolIds.some(id => !/^[0-9a-f]{64}:[0-9]+$/.test(id) || !poolInfos[id]))
     throw new Error('Surf Lending: market list mismatch');
 
+  // New markets are skipped until they are added to markets.json.
+  const listed = new Set(markets.map((m) => m.poolId));
+  const unlisted = poolIds.filter((id) => !listed.has(id));
+  if (unlisted.length)
+    console.error('Surf Lending: refresh markets.json, skipping ' + unlisted.join(', '));
+
   // Use the published rate model (including staking adjustments) only
   // when its balances agree with the pool NFTs on Cardano.
-  if (markets.length !== poolIds.length) throw new Error('Surf Lending: refresh registry');
-  const balances = readBalances(data);
-  for (const { poolId, unit, supplied, borrowed } of balances) {
+  const balances = readBalances(data).filter(({ poolId, unit, supplied, borrowed }) => {
     const p = poolInfos[poolId];
-    if (!p || (p.asset.policyId + p.asset.assetName || 'lovelace') !== unit ||
-        p.totalSupplied !== supplied || p.totalBorrowed !== borrowed)
-      throw new Error('Surf Lending: snapshot differs from chain');
-  }
+    if (p && (p.asset.policyId + p.asset.assetName || 'lovelace') === unit &&
+        p.totalSupplied === supplied && p.totalBorrowed === borrowed)
+      return true;
+    console.error('Surf Lending: snapshot differs from chain ' + poolId);
+    return false;
+  });
   const receipts = new Set();
   const validAsset = ({ policyId, assetName }) =>
     typeof policyId === 'string' && /^[0-9a-f]{56}$/.test(policyId) &&
