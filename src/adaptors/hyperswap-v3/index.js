@@ -76,8 +76,8 @@ const dayStart = () => Math.floor(Date.now() / 1000 / 86400) * 86400;
 // the subgraph's totalValueLockedToken0/1 drift from what the pools hold:
 // WHYPE-USDT0 (0x56abfa) holds 38.7k USDT0 vs the subgraph's 227.6k, and
 // WHYPE-UBTC (0x3a36b0) 4.7k WHYPE vs 11.1k. value the pool's token balances
-// at coins.llama.fi prices instead; a pool with an unpriced side or a failed
-// read keeps the subgraph tvl
+// at coins.llama.fi prices instead. an unpriced side counts as 0, as in the
+// tvl adapters; only a failed read keeps the subgraph tvl
 const getOnchainTvls = async (pools) => {
   const tokens = (p) => [p.token0, p.token1];
   const { output } = await sdk.api.abi.multiCall({
@@ -96,8 +96,9 @@ const getOnchainTvls = async (pools) => {
   return pools.map((p, i) => {
     const values = tokens(p).map((t, j) => {
       const balance = output[2 * i + j].output;
+      if (balance == null) return NaN;
       const price = prices[`${SDK_CHAIN}:${t.id}`]?.price;
-      if (balance == null || !(price > 0)) return NaN;
+      if (!(price > 0)) return 0;
       return (Number(balance) / 10 ** Number(t.decimals)) * price;
     });
     const tvl = values[0] + values[1];
