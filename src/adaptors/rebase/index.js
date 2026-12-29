@@ -1,14 +1,10 @@
 const { chains: { svm } } = require('@defillama/sdk');
+const { getPriceApiCoins } = require('../utils');
 
 const FARM = 'AaDNYuBBrDnRHTnDhAWPodyp6dhyhehYeHNzAAQit9GR';
 const ROUTER = '3KJ6NJxvb9oWT5xQ4XnNhnYfXVZ6QiMqztf1KV3nxfZN';
 const REBASE = '5tConchMtiR35zP76Vbz1uv8xoG5APhwchX36Cj8base';
 const WSOL = 'So11111111111111111111111111111111111111112';
-const FEED = 'HFbZpg79BJaX329DXhPYQEb3FYY1qGcbu79PvE4eQmej';
-const OBSERVER = '9r6KKsvm1iubwQgDKstKQqyZJxXr7KYA9MvAPBvAb1R';
-const SOL_USD = '7UVimffxr9ow1uXYxsr4LHAcV58mLzhmwaeKvJ1pjLiE';
-const RECEIVER = 'rec5EKMGg6MxZYaMdyBfgwp4d5rB9T1VQH5pJv5LtFJ';
-const SOL_FEED_ID = 'ef0d8b6fda2ceba41da15d4095d1da392a0d2f8ed0c6c7bc0f4cfac8c280b56d';
 const CLOCK = 'SysvarC1ock11111111111111111111111111111111';
 const MAX = (1n << 64n) - 1n;
 
@@ -54,48 +50,41 @@ function dailyRewards(farm, now) {
   return 0;
 }
 
-function rewardPrice(data, now) {
-  const age = now - data.readBigUInt64LE(0);
-  const price = data.readBigUInt64LE(8);
-  if (data.toString('ascii', 512) !== 'ATHREF02' || !data.subarray(0, 32).equals(data.subarray(32, 64)) ||
-      age < 0n || age > 90n || !price || price > data.readBigUInt64LE(16))
-    throw new Error('Invalid or stale reBase observer price');
-  return Number(price) / 1e9; // filtered lamports per whole reBase
-}
-
-function solPrice(data, now) {
-  // Pyth PriceUpdateV2 with Full verification and a fixed SOL/USD feed ID.
-  const age = now - data.readBigInt64LE(93);
-  const price = data.readBigInt64LE(73);
-  if (data.toString('hex', 0, 8) !== '22f123639d7ef4cd' || data[40] !== 1 ||
-      data.toString('hex', 41, 73) !== SOL_FEED_ID || data.readInt32LE(89) !== -8 ||
-      age < -5n || age > 180n || price <= 0n || data.readBigUInt64LE(81) * 20n > price)
-    throw new Error('Invalid or stale Pyth SOL/USD price');
-  return Number(price) / 1e8;
-}
-
 async function apy() {
-  const [ledger, observer, pyth, clock] = await svm.getAccounts({
-    chain: 'solana',
-    commitment: 'finalized',
-    accounts: [FARM, FEED, SOL_USD, CLOCK],
-  });
+  const SOL_KEY = `solana:${WSOL}`;
+  const REBASE_KEY = `solana:${REBASE}`;
+  const [[ledger, clock], prices] = await Promise.all([
+    svm.getAccounts({
+      chain: 'solana',
+      commitment: 'finalized',
+      accounts: [FARM, CLOCK],
+    }),
+    getPriceApiCoins([SOL_KEY, REBASE_KEY]),
+  ]);
   const farm = decode(ledger, ROUTER, 73);
   if (farm[0] !== 2) throw new Error('Unknown reBase farm version');
   const staked = Number(farm.readBigUInt64LE(1)) / 1e9;
   if (!staked) return [];
 
+  const solUsd = prices[SOL_KEY]?.price;
+  if (!(solUsd > 0)) throw new Error('Missing SOL price');
+  // The reward is only shown once reBase is priced on coins.llama.fi.
+  const rebaseUsd = prices[REBASE_KEY]?.price;
+  if (!(rebaseUsd > 0)) {
+    console.log('reBase is not priced on coins.llama.fi yet');
+    return [];
+  }
+
   const now = decode(clock, 'Sysvar1111111111111111111111111111111111111', 40).readBigInt64LE(32);
-  const solUsd = solPrice(decode(pyth, RECEIVER, 134), now);
-  const rewardSol = rewardPrice(decode(observer, OBSERVER, 520), now);
+  const tvlUsd = staked * solUsd;
   return [{
     pool: FARM + '-solana',
     chain: 'Solana',
     project: 'rebase',
     symbol: 'SOL',
-    tvlUsd: staked * solUsd,
+    tvlUsd,
     // Gross, annualized mining rewards. No automatic compounding.
-    apyReward: (dailyRewards(farm, now) * rewardSol * 365 * 100) / staked,
+    apyReward: (dailyRewards(farm, now) * rebaseUsd * 365 * 100) / tvlUsd,
     underlyingTokens: [WSOL],
     rewardTokens: [REBASE],
     poolMeta: 'Earn reBase',
