@@ -585,6 +585,7 @@ const excludedProtocols = [
   { id: '4501', slug: 'btcfi-cdp' }, // old api gone, new one 403s from datacenter ips, checked 2026-12-28
   { id: '1557', slug: 'single-finance' }, // no pools served, $20k protocol tvl, checked 2026-12-28
   { id: '1892', slug: 'azuro' }, // paused after 2026-10-06 security incident
+  { id: '489', slug: 'moola-market' }, // shutting down
 ];
 
 const excludeAdaptors = excludedProtocols.map((protocol) => protocol.slug);
