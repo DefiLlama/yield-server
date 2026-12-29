@@ -35,7 +35,14 @@ const applyRobinhoodTokenPrices = async (prices) => {
   if (!Array.isArray(data?.quotes)) return;
   const now = Date.now();
   for (const quote of data.quotes) {
-    if (!Array.isArray(quote?.deployments)) continue;
+    if (
+      !Array.isArray(quote?.deployments) ||
+      typeof quote.generatedAt !== 'string' ||
+      typeof quote.tokenBid !== 'string' ||
+      typeof quote.tokenAsk !== 'string' ||
+      typeof quote.bid !== 'string'
+    )
+      continue;
     const age = now - Date.parse(quote.generatedAt);
     const bid = Number(quote.tokenBid);
     const ask = Number(quote.tokenAsk);
@@ -43,6 +50,7 @@ const applyRobinhoodTokenPrices = async (prices) => {
       quote.currency !== 'USD' ||
       quote.isTradingHalt ||
       !(age >= 0 && age <= 5 * 60 * 1000) ||
+      !(Number(quote.bid) > 0) ||
       bid === Number(quote.bid) ||
       !(bid > 0 && ask >= bid && Number.isFinite(ask))
     )
