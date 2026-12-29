@@ -1,3 +1,4 @@
+const axios = require('axios');
 const sdk = require('@defillama/sdk');
 const utils = require('../utils');
 const { getUniqueAddresses } = require('@defillama/sdk/build/generalUtil');
@@ -27,7 +28,10 @@ const getRobinhoodStockPairs = async (quoteTokens) => {
 // the stock price can be per share. use the token bid and ask directly so
 // a price that already includes the share multiplier is never scaled twice.
 const applyRobinhoodTokenPrices = async (prices) => {
-  const data = await utils.getData(`${ROBINHOOD_API}/prices`).catch(() => null);
+  const data = await axios
+    .get(`${ROBINHOOD_API}/prices`, { signal: AbortSignal.timeout(5000) })
+    .then((res) => res.data)
+    .catch(() => null);
   if (!Array.isArray(data?.quotes)) return;
   const now = Date.now();
   for (const quote of data.quotes) {
