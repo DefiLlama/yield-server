@@ -1,3 +1,4 @@
+const axios = require('axios');
 const sdk = require('@defillama/sdk');
 const { ethers } = require('ethers');
 const _ = require('lodash');
@@ -466,6 +467,49 @@ const withTvlAtCoinsPrices = (pool) => {
   return { ...pool, totalValueLockedUSD: priced + Math.min(unpriced, priced) };
 };
 
+// robinhood quotes both shares and tokens. use the token midpoint when
+// the share price would make the pool fail the market price check.
+const applyRobinhoodPrices = async (pools) => {
+  const rejected = pools.filter((pool) => !isAtMarketPrice(pool));
+  if (!rejected.length) return;
+
+  const { data } = await axios
+    .get('https://api.robinhood.com/rhj/prices', {
+      signal: AbortSignal.timeout(5000),
+    })
+    .catch(() => ({}));
+  if (!Array.isArray(data?.quotes)) return;
+
+  const prices = new Map();
+  const now = Date.now();
+  for (const quote of data.quotes) {
+    if (!Array.isArray(quote?.deployments)) continue;
+    const age = now - Date.parse(quote.generatedAt);
+    const bid = Number(quote.tokenBid);
+    const ask = Number(quote.tokenAsk);
+    if (
+      quote.currency !== 'USD' ||
+      quote.isTradingHalt ||
+      !(age >= 0 && age <= 5 * 60 * 1000) ||
+      !(bid > 0 && ask >= bid && Number.isFinite(ask)) ||
+      bid === Number(quote.bid)
+    )
+      continue;
+    for (const d of quote.deployments) {
+      if (
+        d?.chainId === ROBINHOOD_CHAIN_ID &&
+        typeof d.contractAddress === 'string'
+      )
+        prices.set(d.contractAddress.toLowerCase(), (bid + ask) / 2);
+    }
+  }
+
+  for (const pool of rejected) {
+    pool.price0 = prices.get(pool.token0.id) ?? pool.price0;
+    pool.price1 = prices.get(pool.token1.id) ?? pool.price1;
+  }
+};
+
 // >2x off the coins price ratio means nobody arbitrages the pool: a mispriced
 // token (ANVL-USDT at $6M, 2026-10-27) or an abandoned pool. an unpriced side
 // takes the pool's price, capped at the priced side, instead of utils.tvl's x2
@@ -475,9 +519,9 @@ const priceAboveTvlMin = async (pools, chainString, atHead = true) => {
     pricedPools
       .map(withTvlAtCoinsPrices)
       .filter((pool) => pool.totalValueLockedUSD >= TVL_MIN);
-  const shortlist = aboveTvlMin(
-    (await utils.tvl(pools, chainString)).filter(isAtMarketPrice)
-  );
+  const priced = await utils.tvl(pools, chainString);
+  if (chainString === 'robinhood') await applyRobinhoodPrices(priced);
+  const shortlist = aboveTvlMin(priced.filter(isAtMarketPrice));
   if (!atHead) return shortlist;
   return aboveTvlMin(await withOnChainState(chainString, shortlist));
 };
