@@ -326,6 +326,55 @@ exports.withRetry = async (fn, { retries = 3, delayMs = 500 } = {}) => {
   }
 };
 
+// The last `count` answers of a Chainlink feed, newest first. Past rounds are read from
+// today's state, so no archive node is needed. A round id holds the number of the
+// aggregator behind the feed and that aggregator's own round, which starts at 1.
+exports.getFeedRounds = async ({ chain, feed, count }) => {
+  const outputs =
+    'view returns (uint80 roundId, int256 answer, uint256 startedAt, uint256 updatedAt, uint80 answeredInRound)';
+  const call = async (target, abi, params) =>
+    (await sdk.api.abi.call({ chain, target, abi, params })).output;
+  const readRounds = async (phase, lastRound, size) => {
+    const length = Math.min(size, lastRound);
+    const { output } = await sdk.api.abi.multiCall({
+      chain,
+      abi: `function getRoundData(uint80) ${outputs}`,
+      calls: Array.from({ length }, (_, i) => ({
+        target: feed,
+        params: [((phase << 64n) + BigInt(lastRound - i)).toString()],
+      })),
+    });
+    return output.map((round) => round.output);
+  };
+
+  const latest = await call(feed, `function latestRoundData() ${outputs}`);
+  const rounds = [latest];
+  let phase = BigInt(latest.roundId) >> 64n;
+  let lastRound = Number(BigInt.asUintN(64, BigInt(latest.roundId))) - 1;
+  while (rounds.length < count) {
+    if (lastRound < 1) {
+      phase -= 1n;
+      if (phase < 1n) break;
+      const aggregator = await call(
+        feed,
+        'function phaseAggregators(uint16) view returns (address)',
+        [phase.toString()]
+      );
+      lastRound = Number(await call(aggregator, 'uint256:latestRound'));
+      continue;
+    }
+    const batch = await readRounds(phase, lastRound, count);
+    lastRound -= batch.length;
+    // An old aggregator can run on for a while beside the new one.
+    const oldest = Number(rounds[rounds.length - 1].updatedAt);
+    rounds.push(...batch.filter((r) => Number(r.updatedAt) < oldest));
+  }
+  return rounds.slice(0, count).map(({ answer, updatedAt }) => ({
+    answer: Number(answer),
+    updatedAt: Number(updatedAt),
+  }));
+};
+
 const getBlockByTime = async (timestamp, chainString) => {
   const chain = chainString === 'avalanche' ? 'avax' : chainString;
   try {
