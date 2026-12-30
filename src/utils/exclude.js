@@ -586,6 +586,7 @@ const excludedProtocols = [
   { id: '1557', slug: 'single-finance' }, // no pools served, $20k protocol tvl, checked 2026-12-28
   { id: '1892', slug: 'azuro' }, // paused after 2026-10-06 security incident
   { id: '489', slug: 'moola-market' }, // shutting down
+  { id: '5773', slug: 'aarna-protocol' },
 ];
 
 const excludeAdaptors = excludedProtocols.map((protocol) => protocol.slug);
