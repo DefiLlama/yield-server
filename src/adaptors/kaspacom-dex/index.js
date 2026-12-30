@@ -84,8 +84,11 @@ const buildPools = (pairs, volumeData, kasPrice, chain) => {
   return pairs
     .map((pair) => {
       const pairId = pair.id.toLowerCase();
+      // reserveKAS is only refreshed on trades in the pair itself, so it goes
+      // stale once the WKAS pools pricing its tokens are drained
       const kasReserve =
-        Number(pair.trackedReserveKAS ?? pair.reserveKAS ?? 0) || 0;
+        Number(pair.reserve0) * Number(pair.token0.derivedKAS) +
+        Number(pair.reserve1) * Number(pair.token1.derivedKAS);
       if (!(Number.isFinite(kasReserve) && kasReserve > 10000)) return null;
       const tvlUsd = kasReserve * kasPrice;
 
