@@ -45,7 +45,7 @@ const apy = async () => {
       tvlUsd: (Number(principal) / 1e18) * price, // stakes only, without the rewards still held for stakers
       apyBase: ((paid * YEAR) / elapsed) * 100,
       underlyingTokens: [KALOS],
-      poolMeta: '1 week lock (1x). 4 weeks earn 2x, 12 weeks 4x',
+      poolMeta: '1 week lock',
       token: null, // stKalos can't be transferred and its balanceOf is the reward weight, not an amount of $KALOS
     },
   ];
