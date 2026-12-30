@@ -133,8 +133,8 @@ const getApy = async () => {
     }
 
     const priceKeys = [...priceKeySet];
-    const prices = priceKeys.length ? await utils.getPriceApiCoins(priceKeys) : {};
-    // an empty price response means the coins request failed; fail rather than list nothing
+    const prices = priceKeys.length ? await utils.getPriceApiCoins(priceKeys, { strict: true }) : {};
+    // a failed request throws inside the helper; an empty map means no keys were priced
     if (priceKeys.length && !Object.keys(prices).length) {
         throw new Error('dedust: no coins prices');
     }

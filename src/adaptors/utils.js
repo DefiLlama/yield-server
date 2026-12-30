@@ -78,20 +78,26 @@ const fetchPriceChunk = async (keyChunk) => {
   }
 };
 
-const getPriceApiCoins = async (keys) => {
+const getPriceApiCoins = async (keys, { strict = false } = {}) => {
   const coins = {};
+  let failedKeys = 0;
 
   for (const batch of chunk(chunkPriceKeys(keys), PRICE_REQUEST_CONCURRENCY)) {
     const results = await Promise.allSettled(batch.map(fetchPriceChunk));
 
     results.forEach((result, i) => {
       if (result.status === 'fulfilled') return Object.assign(coins, result.value);
+      failedKeys += batch[i].length;
       console.error(
         `getPriceApiCoins: ${batch[i].length} keys unpriced after ${PRICE_REQUEST_ATTEMPTS} attempts (${batch[i][0]}...):`,
         result.reason?.message || result.reason
       );
     });
   }
+
+  // strict fails the caller when a chunk exhausts retries; omitted keys stay omitted
+  if (strict && failedKeys)
+    throw new Error(`getPriceApiCoins: ${failedKeys} keys failed`);
 
   return coins;
 };
