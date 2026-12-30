@@ -619,6 +619,7 @@ const getGaugeApy = async ({
       poolMeta,
       url,
       volumeUsd1d,
+      poolFee: Number(p.pool_fee),
     };
   });
 
@@ -679,10 +680,28 @@ async function main(timestamp = null) {
   // left-join volumes onto APY output to avoid filtering out pools
   return Object.values(poolsApy).map((pool) => {
     const v = poolsVolumes[pool.pool];
+    const { poolFee, ...rest } = pool;
+    const fee = Number(poolFee);
+    const tvlUsd = Number(pool.tvlUsd);
+    // Subgraph feeTier/TVL can be stale; price volume with live fee and published TVL.
+    const apyFromVolume = (volumeUsd, periodsPerYear) =>
+      tvlUsd > 0 && fee > 0 && Number.isFinite(volumeUsd)
+        ? (((volumeUsd * fee) / 1e6) * periodsPerYear * 100) / tvlUsd
+        : null;
+    const apyBaseFromVol = apyFromVolume(v?.volumeUsd1d, 365);
+    const apyBase7dFromVol = apyFromVolume(v?.volumeUsd7d, 52);
     return {
-      ...pool,
-      apyBase: Number.isFinite(v?.apyBase) ? v.apyBase : pool.apyBase,
-      apyBase7d: Number.isFinite(v?.apyBase7d) ? v.apyBase7d : pool.apyBase7d,
+      ...rest,
+      apyBase: Number.isFinite(apyBaseFromVol)
+        ? apyBaseFromVol
+        : Number.isFinite(v?.apyBase)
+        ? v.apyBase
+        : pool.apyBase,
+      apyBase7d: Number.isFinite(apyBase7dFromVol)
+        ? apyBase7dFromVol
+        : Number.isFinite(v?.apyBase7d)
+        ? v.apyBase7d
+        : pool.apyBase7d,
       volumeUsd1d: Number.isFinite(v?.volumeUsd1d)
         ? v.volumeUsd1d
         : pool.volumeUsd1d,
