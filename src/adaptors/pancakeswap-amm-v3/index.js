@@ -31,6 +31,7 @@ const chains = {
 const BLACKLISTED_TOKENS = {
   bsc: [
     '0x5f980533b994c93631a639deda7892fc49995839', // COSA – $25.8M TVL but only ~$20K of real liquidity. @todo remove pricing from coins API
+    '0x04e3e226bedfd57252198443561b57c0a6456e9b', // FAYA – ~$0.93M of FAYA vs ~$3k WBNB in its only pool, ~$20/day volume
   ],
 };
 
