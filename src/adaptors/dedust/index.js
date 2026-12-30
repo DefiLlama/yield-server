@@ -2,6 +2,7 @@ const utils = require('../utils');
 const { Address } = require('@ton/core');
 
 const MIN_TVL_USD = 10000;
+const MAX_PRICE_DIVERGENCE = 2;
 const API_URL = 'https://mainnet.api.dedust.io/v4/api/get_pools';
 const PAGE_SIZE = 100;
 const MAX_PAGES = 50;
@@ -17,6 +18,66 @@ const formatAddress = (addr) => {
     } catch {
         return raw;
     }
+}
+
+const priceKey = (addr) => `ton:${formatAddress(addr)}`;
+
+const amountOf = (reserve, decimals) => {
+    const units = Number.isInteger(reserve) && reserve >= 0
+        ? reserve
+        : typeof reserve === 'string' && /^[0-9]+$/.test(reserve)
+            ? Number(reserve)
+            : undefined;
+    const scale = 10 ** decimals;
+    if (units === undefined || !Number.isFinite(units) || !Number.isFinite(scale)) return undefined;
+    const amount = units / scale;
+    return Number.isFinite(amount) ? amount : undefined;
+}
+
+// both sides priced: keep the venue tvl unless it is over 2x the coins figure
+// one side priced: 2x it on cpmm (both reserves > 0), capped parity on stable,
+// the priced side alone otherwise, never above venue; skip pools we cannot value
+const tvlUsd = (p, left, right, prices) => {
+    const venue = Number(p.tvl_usd);
+    if (!Array.isArray(p.reserves) || p.reserves.length < 2) return 0;
+    const keyA = priceKey(p.assets[0]);
+    const keyB = priceKey(p.assets[1]);
+    const quoteA = prices[keyA] || {};
+    const quoteB = prices[keyB] || {};
+    const priceA = Number.isFinite(quoteA.price) && quoteA.price > 0 ? quoteA.price : undefined;
+    const priceB = Number.isFinite(quoteB.price) && quoteB.price > 0 ? quoteB.price : undefined;
+    if (priceA === undefined && priceB === undefined) return 0;
+    const pricedAmount = (key, reserve, decimals) => {
+        if (!Number.isInteger(decimals) || decimals < 0) return undefined;
+        if (key === `ton:${NATIVE_TON}` && decimals !== 9) return undefined;
+        return amountOf(reserve, decimals);
+    };
+    if (priceA !== undefined && priceB !== undefined) {
+        const amountA = pricedAmount(keyA, p.reserves[0], quoteA.decimals);
+        const amountB = pricedAmount(keyB, p.reserves[1], quoteB.decimals);
+        if (amountA === undefined || amountB === undefined) return 0;
+        const tvl = amountA * priceA + amountB * priceB;
+        if (!Number.isFinite(tvl)) return 0;
+        return venue > MAX_PRICE_DIVERGENCE * tvl ? tvl : venue;
+    }
+    const aPriced = priceA !== undefined;
+    const pricedAmt = pricedAmount(aPriced ? keyA : keyB, aPriced ? p.reserves[0] : p.reserves[1], (aPriced ? quoteA : quoteB).decimals);
+    const unpricedReserve = aPriced ? p.reserves[1] : p.reserves[0];
+    const unpricedUnits = amountOf(unpricedReserve, 0);
+    if (pricedAmt === undefined || unpricedUnits === undefined) return 0;
+    const pricedPrice = aPriced ? priceA : priceB;
+    const priced = pricedAmt * pricedPrice;
+    let tvl = priced;
+    if (p.type === 'cpmm_v1' || p.type === 'cpmm_v2') {
+        tvl = pricedAmt > 0 && unpricedUnits > 0 ? 2 * priced : priced;
+    } else if (p.type === 'stable') {
+        const decimals = (aPriced ? right : left).decimals;
+        if (!Number.isInteger(decimals) || decimals < 0 || decimals > 36) return 0;
+        const unpricedAmt = amountOf(unpricedReserve, decimals);
+        if (unpricedAmt === undefined) return 0;
+        tvl = priced + Math.min(unpricedAmt * pricedPrice, priced);
+    }
+    return Number.isFinite(tvl) ? Math.min(venue, tvl) : 0;
 }
 
 const fetchPoolRows = async () => {
@@ -57,20 +118,38 @@ const getApy = async () => {
         };
     }
 
-    const pools = [];
+    const eligible = new Set();
+    const priceKeySet = new Set();
     for (const row of rows) {
         for (const p of row.pools || []) {
             if (typeof p.dex !== 'string' || !p.dex.startsWith('dedust')) continue;
-            const tvl = Number(p.tvl_usd);
-            if (!(tvl >= MIN_TVL_USD)) continue;
-
+            if (!(Number(p.tvl_usd) >= MIN_TVL_USD)) continue;
             if (!Array.isArray(p.assets) || p.assets.length < 2) continue;
+            if (typeof p.assets[0] !== 'string' || typeof p.assets[1] !== 'string') continue;
+            eligible.add(p);
+            priceKeySet.add(priceKey(p.assets[0]));
+            priceKeySet.add(priceKey(p.assets[1]));
+        }
+    }
+
+    const priceKeys = [...priceKeySet];
+    const prices = priceKeys.length ? await utils.getPriceApiCoins(priceKeys) : {};
+    // an empty price response means the coins request failed; fail rather than list nothing
+    if (priceKeys.length && !Object.keys(prices).length) {
+        throw new Error('dedust: no coins prices');
+    }
+
+    const pools = [];
+    for (const row of rows) {
+        for (const p of row.pools || []) {
+            if (!eligible.has(p)) continue;
             const leftAddr = p.assets[0];
             const rightAddr = p.assets[1];
-            if (typeof leftAddr !== 'string' || typeof rightAddr !== 'string') continue;
             const left = assetInfo[leftAddr];
             const right = assetInfo[rightAddr];
             if (!left || !right) continue;
+            const tvl = tvlUsd(p, left, right, prices);
+            if (!(tvl >= MIN_TVL_USD)) continue;
 
             const leftSym = left.symbol === 'TON' ? 'GRAM' : left.symbol;
             const rightSym = right.symbol === 'TON' ? 'GRAM' : right.symbol;
