@@ -2,7 +2,7 @@ const sdk = require('@defillama/sdk');
 const axios = require('axios');
 const utils = require('../utils');
 
-const API_URL = 'https://api.centrifuge.io/';
+const API_URL = 'https://api.centrifuge.io/v1/graphql';
 const HTTP_TIMEOUT_MS = 15000;
 const http = axios.create({ timeout: HTTP_TIMEOUT_MS });
 const SHARE_UNIT = '1000000000000000000'; // 1e18
@@ -10,7 +10,7 @@ const DAY = 86400;
 
 // Centrifuge API chain IDs → DefiLlama SDK chain names
 // Token symbols to exclude (equity products, not yield)
-const EXCLUDED_SYMBOLS = new Set(['deSPXA', 'SPXA', 'JQQQ']);
+const EXCLUDED_SYMBOLS = new Set(['deSPXA', 'SPXA', 'JQQQ', 'deJQQQ']);
 
 const CHAIN_MAP = {
   1: 'ethereum',
@@ -25,9 +25,9 @@ const CHAIN_MAP = {
   12: 'pharos',
 };
 
-const VAULTS_QUERY = `query($cursor: String) {
-  vaults(where: { isActive: true }, limit: 200, after: $cursor) {
-    items {
+const VAULTS_QUERY = `query($cursor: Cursor) {
+  vaults(condition: { isStub: false }, first: 200, after: $cursor) {
+    items: nodes {
       id
       centrifugeId
       assetAddress
@@ -37,7 +37,7 @@ const VAULTS_QUERY = `query($cursor: String) {
         symbol
         decimals
         pool { name }
-        tokenInstances { items { centrifugeId address } }
+        tokenInstances { items: nodes { centrifugeId address } }
       }
       asset {
         symbol
