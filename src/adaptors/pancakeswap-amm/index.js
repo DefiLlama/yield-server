@@ -358,7 +358,21 @@ const getPoolsBsc = async () => {
       const supply = supplyData[i];
       const masterChefBalance = masterChefBalData[i];
 
+      // The pool is the pair, so its TVL is the full reserves value, matching the
+      // explorer-priced chains; only the LP staked in MasterChef earns the reward APY.
       const reserveUSD = calculateReservesUSD(
+        symbol,
+        reserves,
+        1,
+        bnbPrice,
+        cakePrice,
+        ethPrice,
+        decimals0[i],
+        decimals1[i]
+      )
+        .div(1e18)
+        .toString();
+      const stakedReserveUSD = calculateReservesUSD(
         symbol,
         reserves,
         masterChefBalance / supply,
@@ -375,7 +389,7 @@ const getPoolsBsc = async () => {
         totalAllocPoint,
         normalizedCakePerBlock,
         cakePrice,
-        reserveUSD
+        stakedReserveUSD
       );
       return {
         pool: lpTokens[i].toLowerCase(),
