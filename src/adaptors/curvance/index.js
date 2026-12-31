@@ -16,18 +16,21 @@ const calcApy = (ratePerSecond) => {
   return rate * SECONDS_PER_YEAR * 100;
 };
 
-const getPrices = async (addresses) => {
+const getPrices = async (addresses, timestamp) => {
   if (!addresses.length) {
     return {};
   }
 
   const chunkSize = 50;
   const prices = {};
+  const pricePath = timestamp
+    ? `/prices/historical/${timestamp}`
+    : '/prices/current';
   for (let i = 0; i < addresses.length; i += chunkSize) {
     const chunk = addresses.slice(i, i + chunkSize);
     try {
       const { data } = await axios.get(
-        utils.getPriceApiUrl(`/prices/current/${chunk.join(',')}`),
+        utils.getPriceApiUrl(`${pricePath}/${chunk.join(',')}`),
         { timeout: 10_000 }
       );
       for (const [key, val] of Object.entries(data.coins || {})) {
@@ -49,10 +52,18 @@ const config = {
 
 const getMerklMarketAddress = (pool) => pool.market;
 
-const getPoolsForChain = async (chain, { centralRegistry, protocolReader }) => {
+const getPoolsForChain = async (
+  chain,
+  { centralRegistry, protocolReader },
+  timestamp
+) => {
+  const block = timestamp
+    ? (await utils.getBlocksByTime([timestamp], chain))[0]
+    : undefined;
   const managersRes = await sdk.api.abi.call({
     target: centralRegistry,
     chain,
+    block,
     abi: 'address[]:marketManagers',
     permitFailure: true,
   });
@@ -63,6 +74,7 @@ const getPoolsForChain = async (chain, { centralRegistry, protocolReader }) => {
 
   const marketsRes = await sdk.api.abi.multiCall({
     chain,
+    block,
     abi: 'address[]:queryTokensListed',
     calls: managers.map((addr) => ({ target: addr })),
     permitFailure: true,
@@ -85,6 +97,7 @@ const getPoolsForChain = async (chain, { centralRegistry, protocolReader }) => {
 
   const underlyingRes = await sdk.api.abi.multiCall({
     chain,
+    block,
     abi: 'address:asset',
     calls: markets.map((addr) => ({ target: addr })),
     permitFailure: true,
@@ -101,17 +114,20 @@ const getPoolsForChain = async (chain, { centralRegistry, protocolReader }) => {
     sdk.api.abi.call({
       target: protocolReader,
       chain,
+      block,
       abi: getDynamicMarketDataAbi,
       permitFailure: true,
     }),
     sdk.api.abi.call({
       target: protocolReader,
       chain,
+      block,
       abi: getStaticMarketDataAbi,
       permitFailure: true,
     }),
     sdk.api.abi.multiCall({
       chain,
+      block,
       abi: 'string:symbol',
       calls: validUnderlyingIndexes.map((i) => ({
         target: underlyings[i],
@@ -120,6 +136,7 @@ const getPoolsForChain = async (chain, { centralRegistry, protocolReader }) => {
     }),
     sdk.api.abi.multiCall({
       chain,
+      block,
       abi: 'uint8:decimals',
       calls: validUnderlyingIndexes.map((i) => ({
         target: underlyings[i],
@@ -172,7 +189,8 @@ const getPoolsForChain = async (chain, { centralRegistry, protocolReader }) => {
     ...new Set(underlyings.filter(Boolean).map((a) => a.toLowerCase())),
   ];
   const prices = await getPrices(
-    uniqueUnderlyings.map((a) => `${chain}:${a}`)
+    uniqueUnderlyings.map((a) => `${chain}:${a}`),
+    timestamp
   );
 
   const marketRecords = markets
@@ -295,17 +313,21 @@ const getPoolsForChain = async (chain, { centralRegistry, protocolReader }) => {
   });
 };
 
-const main = async () => {
+const main = async (timestamp = null) => {
   const results = await Promise.all(
     Object.entries(config).map(([chain, addresses]) =>
-      getPoolsForChain(chain, addresses)
+      getPoolsForChain(chain, addresses, timestamp)
     )
   );
-  const poolsWithRewards = await addMerklRewardApy(
-    results.flat(),
-    'curvance',
-    getMerklMarketAddress
-  );
+  // Merkl rewards are current-only, so historical runs only return the on-chain
+  // base APY and TVL.
+  const poolsWithRewards = timestamp
+    ? results.flat()
+    : await addMerklRewardApy(
+        results.flat(),
+        'curvance',
+        getMerklMarketAddress
+      );
   const rewardsByMarket = Object.fromEntries(
     poolsWithRewards.map((pool) => [
       pool.market,
@@ -350,7 +372,7 @@ const main = async () => {
 
 module.exports = {
   protocolId: '7053',
-  timetravel: false,
+  timetravel: true,
   apy: main,
   url: 'https://app.curvance.com',
 };
