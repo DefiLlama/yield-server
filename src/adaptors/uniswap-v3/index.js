@@ -21,6 +21,27 @@ const poolPriceMatchesPrices = (p) => {
   const ratio = poolPrice / (p.price0 / p.price1);
   return ratio <= MAX_PRICE_DIVERGENCE && ratio >= 1 / MAX_PRICE_DIVERGENCE;
 };
+const withPoolPriceFallback = (p) => {
+  const missingPrice0 = p.price0 === undefined;
+  const missingPrice1 = p.price1 === undefined;
+  if (missingPrice0 === missingPrice1) return p;
+  if (!(Number(p.reserve0) > 0 && Number(p.reserve1) > 0)) return p;
+
+  const sqrtPrice = Number(p.sqrtPriceX96) / 2 ** 96;
+  const decimalsShift = Number(p.token0.decimals) - Number(p.token1.decimals);
+  const poolPrice = sqrtPrice ** 2 * 10 ** decimalsShift;
+  if (!Number.isFinite(poolPrice) || poolPrice <= 0) return p;
+
+  const price0 = missingPrice0 ? p.price1 * poolPrice : p.price0;
+  const price1 = missingPrice1 ? p.price0 / poolPrice : p.price1;
+  return {
+    ...p,
+    price0,
+    price1,
+    totalValueLockedUSD:
+      Number(p.reserve0) * price0 + Number(p.reserve1) * price1,
+  };
+};
 
 const chains = {
   ethereum: sdk.graph.modifyEndpoint(
@@ -273,6 +294,7 @@ const topLvl = async (
           sqrtPriceX96: slot0s[i].output.sqrtPriceX96,
         };
       })
+      .map(withPoolPriceFallback)
       .filter(poolPriceMatchesPrices);
     // add the symbol for the stablecoin (we need to distinguish btw stable and non stable pools
     // so we apply the correct tick range)
