@@ -76,79 +76,123 @@ const resolveOsmosisToken = (denom) => {
   return denom;
 };
 
-// data.osmosis.zone has published 8-figure `liquidity` for pools holding a few
-// base units (#2704, #2791). sqs values each pool from its on-chain balances,
-// so cap the summary figure by it.
-const SQS_BATCH = 500;
+const SQS_POOLS_URL =
+  'https://sqs.osmosis.zone/pools?filter[min_liquidity_cap]=1000&filter[with_market_incentives]=true';
+const SQS_METADATA_URL = 'https://sqs.osmosis.zone/tokens/metadata';
+const SQS_METADATA_BATCH = 100;
 const SQS_MIN_LIQUIDITY_USD = 1000;
+const SQS_MAX_LIQUIDITY_USD = 50e6;
+const SQS_POOL_TYPES = new Set([0, 2]);
+const SYMBOL_OVERRIDES = {
+  'ibc/EA1D43981D5C9A1C4AAEA9C23BB1D4FA126BA9BC7020A25E0AE4AA841EA25DC5': 'WETH',
+  'ibc/498A0751C798A0D9A389AA3691123DADA57DAA4FE165D5C75894505B876BA6E4': 'USDC.N',
+};
 
-const getSqsLiquidity = async (poolIds) => {
-  const caps = {};
-  for (let i = 0; i < poolIds.length; i += SQS_BATCH) {
-    const ids = poolIds.slice(i, i + SQS_BATCH).join(',');
-    const pools = await utils.withRetry(() =>
-      utils.getData(`https://sqs.osmosis.zone/pools?IDs=${ids}`)
+const getSqsPools = async () => {
+  const data = await utils.withRetry(() => utils.getData(SQS_POOLS_URL));
+  return Array.isArray(data) ? data : data.data;
+};
+
+const getTokenMetadata = async (denoms) => {
+  const metadata = {};
+  const unique = [...new Set(denoms)];
+  for (let i = 0; i < unique.length; i += SQS_METADATA_BATCH) {
+    const batch = unique.slice(i, i + SQS_METADATA_BATCH);
+    const query = batch.map(encodeURIComponent).join(',');
+    const data = await utils.withRetry(() =>
+      utils.getData(`${SQS_METADATA_URL}?denoms=${query}`)
     );
-    for (const p of pools) {
-      if (p.liquidity_cap_error) continue;
-      const cap = Number(p.liquidity_cap);
-      const id = p.chain_model.pool_id ?? p.chain_model.id;
-      if (Number.isFinite(cap)) caps[String(id)] = cap;
-    }
+    Object.assign(metadata, data);
   }
-  return caps;
+  return metadata;
+};
+
+const toSymbol = (denom, metadata) => {
+  if (SYMBOL_OVERRIDES[denom]) return SYMBOL_OVERRIDES[denom];
+  const symbol = metadata[denom]?.symbol;
+  return symbol ? symbol.split('.')[0].toUpperCase() : null;
+};
+
+const getNumiaApr = async () => {
+  if (!process.env.OSMOSIS_API_KEY) return null;
+  const response = await axios.get(
+    'https://osmosis.numia.xyz/pools_apr_range',
+    {
+      headers: {
+        Authorization: `Bearer ${process.env.OSMOSIS_API_KEY}`,
+        'Content-Type': 'application/json',
+      },
+    }
+  );
+  return Array.isArray(response.data) ? response.data : null;
 };
 
 const apy = async () => {
-  const tvlData = await utils.getData(
-    'https://data.osmosis.zone/pairs/v2/summary'
+  const [sqsPools, numiaApr] = await Promise.all([
+    getSqsPools(),
+    getNumiaApr(),
+  ]);
+  const numiaAprById = new Map(
+    (numiaApr || []).map((item) => [String(item.pool_id), item])
+  );
+  const poolRows = sqsPools
+    .filter((pool) => SQS_POOL_TYPES.has(pool.type))
+    .map((pool) => {
+      const poolId = String(
+        pool.chain_model?.pool_id ?? pool.chain_model?.id ?? ''
+      );
+      const tvlUsd = Number(pool.liquidity_cap);
+      if (
+        !poolId ||
+        pool.liquidity_cap_error ||
+        !Number.isFinite(tvlUsd) ||
+        tvlUsd < SQS_MIN_LIQUIDITY_USD ||
+        tvlUsd >= SQS_MAX_LIQUIDITY_USD
+      ) {
+        return null;
+      }
+      const balances = (pool.balances || []).slice(0, 2);
+      if (balances.length !== 2) return null;
+      return { pool, poolId, tvlUsd, balances };
+    })
+    .filter(Boolean);
+
+  const metadata = await getTokenMetadata(
+    poolRows.flatMap((row) => row.balances.map((balance) => balance.denom))
   );
 
-  const aprData = await axios.get('https://osmosis.numia.xyz/pools_apr_range', {
-    headers: {
-      Authorization: `Bearer ${process.env.OSMOSIS_API_KEY}`,
-      'Content-Type': 'application/json',
-    },
-  });
+  const data = poolRows.map(({ pool, poolId, tvlUsd, balances }) => {
+    const [base, quote] = balances;
+    const baseSymbol = toSymbol(base.denom, metadata);
+    const quoteSymbol = toSymbol(quote.denom, metadata);
+    if (!baseSymbol || !quoteSymbol) return null;
 
-  const poolIds = [
-    ...new Set(
-      tvlData.data
-        .filter(
-          (pool) =>
-            pool.liquidity >= SQS_MIN_LIQUIDITY_USD &&
-            aprData.data.some((i) => i.pool_id === pool.pool_id)
-        )
-        .map((pool) => String(pool.pool_id))
-    ),
-  ];
-  const sqsLiquidity = await getSqsLiquidity(poolIds);
+    const numia = numiaAprById.get(poolId);
+    const apyBase =
+      numia?.swap_fees?.lower ?? pool.apr_data?.swap_fees?.lower;
+    if (!Number.isFinite(apyBase)) return null;
 
-  const data = tvlData.data.map((pool) => {
-    const symbol = `${pool.base_symbol}-${pool.quote_symbol}`;
-
-    if (symbol.includes(undefined)) return null;
-
-    const apr = aprData.data.find((i) => i.pool_id === pool.pool_id);
-    if (!apr) return null;
-    const apyBase = apr.swap_fees.lower;
-    const sqsTvl = sqsLiquidity[String(pool.pool_id)];
-    const tvlUsd =
-      sqsTvl === undefined ? pool.liquidity : Math.min(pool.liquidity, sqsTvl);
+    const fees = pool.fees_data || {};
+    const volumeUsd1d =
+      !fees.is_error && !fees.is_stale ? Number(fees.volume_24h) : undefined;
+    const volumeUsd7d =
+      !fees.is_error && !fees.is_stale ? Number(fees.volume_7d) : undefined;
 
     return {
-      pool: `osmosis-${pool.pool_id}`,
+      pool: `osmosis-${poolId}`,
       chain: 'Osmosis',
       project: 'osmosis-dex',
-      symbol: symbol,
+      symbol: `${baseSymbol}-${quoteSymbol}`,
       tvlUsd,
       apyBase,
       apyBase7d: apyBase,
-      volumeUsd1d: pool.volume_24h,
-      volumeUsd7d: pool.volume_7d,
-      underlyingTokens: [pool.base_address, pool.quote_address].filter(Boolean).map(resolveOsmosisToken),
-      url: `https://app.osmosis.zone/pool/${pool.pool_id}`,
-      poolMeta: `#${pool.pool_id}`,
+      ...(Number.isFinite(volumeUsd1d) ? { volumeUsd1d } : {}),
+      ...(Number.isFinite(volumeUsd7d) ? { volumeUsd7d } : {}),
+      underlyingTokens: [base.denom, quote.denom]
+        .filter(Boolean)
+        .map(resolveOsmosisToken),
+      url: `https://app.osmosis.zone/pool/${poolId}`,
+      poolMeta: `#${poolId}`,
     };
   });
 
