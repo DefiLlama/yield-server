@@ -26,6 +26,30 @@ const GET_HToken_IDS_ABI = 'function getHTokenIds() view returns (uint256[])';
 const HTOKEN_CONFIG_ABI =
   'function hTokenConfigs(uint256) view returns (address originToken, address hToken, uint256 ltv, uint256 liquidationThreshold, uint256 tokenPrecision)';
 const SHARE_PRICE_ABI = 'uint:shareToAssetsPrice';
+const SHARE_PRICE_UPDATED_ABI = 'event ShareToAssetsPriceUpdated(uint256)';
+const LOG_CHUNK_BLOCKS = 100000;
+const LOG_CHUNK_LIMIT = 30;
+
+// The vault emits ShareToAssetsPriceUpdated every time the share price changes, so the last event at
+// or before the prior block carries the same value as shareToAssetsPrice() at that block. Reading the
+// event keeps the APY window working when the chain RPC cannot serve historical state (for example a
+// lagging archive node that the SDK drops), because logs are served by non-archive RPCs too.
+async function getPriorSharePriceFromLogs(chain, shareVault, blockPrior) {
+  for (let i = 0; i < LOG_CHUNK_LIMIT; i++) {
+    const toBlock = blockPrior - i * LOG_CHUNK_BLOCKS;
+    if (toBlock <= 0) break;
+    const fromBlock = Math.max(0, toBlock - LOG_CHUNK_BLOCKS + 1);
+    const logs = await sdk.getEventLogs({
+      chain,
+      target: shareVault,
+      fromBlock,
+      toBlock,
+      eventAbi: SHARE_PRICE_UPDATED_ABI,
+    });
+    if (logs.length) return Number(logs[logs.length - 1].args[0]);
+  }
+  return null;
+}
 
 // 30-day realized return of the kUSDT/kUSDC share vault, annualized the way KiloEx reports vault APY.
 // yield-server-v2 drops rows with a negative apyBase unless the protocol is allowlisted, so floor at 0.
@@ -43,11 +67,14 @@ async function getVaultApy(chain, shareVault, timestamp) {
       target: shareVault,
       abi: SHARE_PRICE_ABI,
       block: blockPrior,
-    }),
+    }).catch(() => null),
   ]);
 
   const priceNow = Number(priceNowRes.output);
-  const pricePrior = Number(pricePriorRes.output);
+  let pricePrior = Number(pricePriorRes && pricePriorRes.output);
+  if (!(pricePrior > 0)) {
+    pricePrior = await getPriorSharePriceFromLogs(chain, shareVault, blockPrior);
+  }
   if (!(priceNow > 0) || !(pricePrior > 0)) {
     throw new Error('invalid share price');
   }
