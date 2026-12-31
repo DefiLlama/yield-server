@@ -24,6 +24,7 @@ const main = async () => {
     market.reserves.map((reserve) => ({
       ...reserve,
       marketName: market.name,
+      isPrimary: market.isPrimary,
     }))
   );
 
@@ -44,10 +45,23 @@ const main = async () => {
   const configsByAddress = new Map(
     reservesConfigs.map((reserve) => [reserve.address, reserve])
   );
-  const reserveRows = reserves
+  const knownRows = reserves
     .flat()
     .filter((reserveData) => configsByAddress.has(reserveData.reserve.address))
     .filter((reserveData) => !isFullyBorrowed(reserveData.reserve));
+
+  // outside the main market the pool creator picks token and oracle, so a made up
+  // token can carry any price: only keep tokens that have a market price
+  const priceKey = ({ reserve }) => `solana:${reserve.liquidity.mintPubkey}`;
+  const prices = await utils.getPriceApiCoins(
+    [...new Set(knownRows.map(priceKey))],
+    { strict: true }
+  );
+  const reserveRows = knownRows.filter(
+    (row) =>
+      configsByAddress.get(row.reserve.address).isPrimary ||
+      prices[priceKey(row)]?.price > 0
+  );
 
   return reserveRows.map((reserveData) => {
     const reserveConfig = configsByAddress.get(reserveData.reserve.address);
