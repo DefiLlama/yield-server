@@ -35,19 +35,26 @@ async function apy() {
     farmToTvls[item.toLowerCase()] = result;
   }
 
-  // the farm's own apy is what accrues (accRewardPerShare); the yield info contract can lag it
-  const farmApys = await Promise.all(
-    pools.map(
-      async (pool) =>
-        (
-          await api.abi.call({
-            target: pool.farmAddress,
-            abi: abi.getPoolInfo,
-            params: [pool.pid],
-            chain,
-          })
-        ).output.apy
-    )
+  // the farm's own apy is what accrues (accRewardPerShare); the yield info contract can lag it.
+  // rewards are paid from the farm's own reward-token balance (deposits sit in the vault)
+  const farms = await Promise.all(
+    pools.map(async (pool) => {
+      const [info, reserve] = await Promise.all([
+        api.abi.call({
+          target: pool.farmAddress,
+          abi: abi.getPoolInfo,
+          params: [pool.pid],
+          chain,
+        }),
+        api.abi.call({
+          target: pool.reward,
+          abi: 'erc20:balanceOf',
+          params: [pool.farmAddress],
+          chain,
+        }),
+      ]);
+      return { apy: info.output.apy, reserve: Number(reserve.output) };
+    })
   );
 
   const d = pools
@@ -60,7 +67,16 @@ async function apy() {
       const tvl = tvlInfo.tvl / 10 ** pool.assetDecimals;
 
       const tvlPrice = tvl * price;
-      const apy = farmApys[i] / 10 ** 16;
+      const apy = farms[i].apy / 10 ** 16;
+
+      // drop the pool once the farm can't fund a day of rewards (reward = deposit token here;
+      // for another reward token only require a non-empty reserve)
+      const dayOfRewards = (tvlInfo.tvl * apy) / 100 / 365;
+      const funded =
+        pool.reward.toLowerCase() === pool.asset.toLowerCase()
+          ? farms[i].reserve >= dayOfRewards
+          : farms[i].reserve > 0;
+      if (!funded) return null;
       return {
         chain,
         pool: `${pool.farmAddress}-${pool.pid}`.toLowerCase(),
