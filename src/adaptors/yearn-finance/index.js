@@ -171,7 +171,7 @@ const getApy = async () => {
 
       return open.map((p, i) => {
         const { historical, oracle } = p.performance ?? {};
-        const netApy = historical?.net ?? oracle?.netAPR;
+        const netApy = oracle?.netAPR ?? historical?.net;
         return {
           pool: p.address,
           chain: utils.formatChain(chain),
