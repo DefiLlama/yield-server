@@ -1,3 +1,4 @@
+const SOL_MINT = 'So11111111111111111111111111111111111111112';
 const INVISIBLE = /[\p{Cf}\u034f]/gu;
 const GLYPH_ALIASES = { '\u20ae': 't' };
 
@@ -7,6 +8,13 @@ const normalizeSymbol = (symbol) =>
     .join('');
 
 const checkStablecoin = (el, stablecoins) => {
+  // sol staking tokens like raisol can contain a stablecoin ticker like rai
+  if (
+    el.chain === 'Solana' &&
+    Array.isArray(el.underlyingTokens) &&
+    el.underlyingTokens.includes(SOL_MINT)
+  ) return false;
+
   const symbol = normalizeSymbol(el.symbol);
   let tokens = symbol.split('-').map((el) => el.toLowerCase());
   const symbolLC = symbol.toLowerCase();
