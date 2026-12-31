@@ -1,5 +1,6 @@
 const axios = require('axios');
 const sdk = require('@defillama/sdk');
+const utils = require('../utils');
 
 const rFLR = '0x26d460c3Cf931Fb2014FA436a49e3Af08619810e'; // Reward FLR
 
@@ -34,6 +35,38 @@ const getLpFeeShares = async (poolIds) => {
   });
 };
 
+// the api's tvlUSD comes from reserve0/1, which have drifted away from what
+// the pools hold: WFLR-USDC.e (0x3bc1ec) holds 3.29M WFLR + 4.3k USDC.e (~$17k)
+// while the api reports 13.07M WFLR + 155k USDC.e ($207k). value the pool's
+// token balances at coins.llama.fi prices instead; a pool with an unpriced side
+// or a failed read keeps the api tvl
+const getOnchainTvls = async (pools) => {
+  const tokens = (lp) => [lp.token0, lp.token1];
+  const { output } = await sdk.api.abi.multiCall({
+    abi: 'erc20:balanceOf',
+    calls: pools.flatMap((lp) =>
+      tokens(lp).map((t) => ({ target: t.address, params: [lp.id] }))
+    ),
+    chain: 'flare',
+    permitFailure: true,
+  });
+  const prices = await utils.getPriceApiCoins([
+    ...new Set(
+      pools.flatMap((lp) => tokens(lp).map((t) => `flare:${t.address}`))
+    ),
+  ]);
+  return pools.map((lp, i) => {
+    const values = tokens(lp).map((t, j) => {
+      const balance = output[2 * i + j].output;
+      const price = prices[`flare:${t.address}`]?.price;
+      if (balance == null || !(price > 0)) return NaN;
+      return (Number(balance) / 10 ** Number(t.decimals)) * price;
+    });
+    const tvl = values[0] + values[1];
+    return Number.isFinite(tvl) ? tvl : null;
+  });
+};
+
 const apy = async () => {
   const pools = (
     await axios.get(
@@ -43,12 +76,19 @@ const apy = async () => {
 
   const chain = 'Flare';
   const lpFeeShares = await getLpFeeShares(pools.map((lp) => lp.id));
+  // an rpc or coins failure rejects the whole batch: fall back to the api
+  // tvl for every pool instead of dropping the run
+  const onchainTvls = await getOnchainTvls(pools).catch((e) => {
+    console.log('sparkdex-v3.1: on-chain tvl failed, using api', e.message);
+    return pools.map(() => null);
+  });
 
   const i = pools.map((lp, idx) => {
     if (!lp.apr) return;
     if (lpFeeShares[idx] === null) return;
 
-    const tvlUsd = lp.tvlUSD;
+    const tvlUsd = onchainTvls[idx] ?? lp.tvlUSD;
+    if (!(tvlUsd > 0)) return;
     // feesUSDDay is the gross swap fee (volume x fee tier)
     const feeUsd = lp.feesUSDDay * lpFeeShares[idx];
 
