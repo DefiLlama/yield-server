@@ -33,6 +33,13 @@ const IPOR_CHAIN_NAME = {
 // API returns null (or omits) apy/tvl fields for some vaults; treat them as 0
 const toNumber = (value) => Number(value ?? 0);
 
+const DAY = 86400;
+const APY_WINDOW_DAYS = 7;
+const YEAR = 365 * DAY;
+const CONVERT_TO_ASSETS_ABI =
+  'function convertToAssets(uint256 shares) external view returns (uint256)';
+const ONE_SHARE = (10n ** 18n).toString();
+
 // TVL read on-chain (asset() + totalAssets(), priced via coins API), same as the
 // ipor-fusion adapter in DefiLlama-Adapters. Returns tvlUsd keyed by vault address.
 async function getTvlUsdByVault(chain, addresses) {
@@ -62,7 +69,55 @@ async function getTvlUsdByVault(chain, addresses) {
   );
 }
 
-function buildPool(vault, tvlUsd) {
+// Realized 7d APY from the vault share price (convertToAssets), the same measure
+// the yield simulator uses. The IPOR API apy can be stale or model-derived.
+async function getApyByVault(chain, addresses, timestamp) {
+  const [blockNow, blockPrior] = await Promise.all([
+    utils.getPriceApiData(`/block/${chain}/${timestamp}`),
+    utils.getPriceApiData(
+      `/block/${chain}/${timestamp - APY_WINDOW_DAYS * DAY}`
+    ),
+  ]);
+  const elapsed = Number(blockNow.timestamp) - Number(blockPrior.timestamp);
+  if (!(elapsed > 0)) {
+    throw new Error(
+      `invalid block timestamps ${blockNow.timestamp} -> ${blockPrior.timestamp}`
+    );
+  }
+
+  const calls = addresses.map((target) => ({ target, params: [ONE_SHARE] }));
+  const [ratesNow, ratesPrior] = await Promise.all([
+    sdk.api.abi.multiCall({
+      chain,
+      calls,
+      abi: CONVERT_TO_ASSETS_ABI,
+      block: blockNow.height,
+      permitFailure: true,
+    }),
+    sdk.api.abi.multiCall({
+      chain,
+      calls,
+      abi: CONVERT_TO_ASSETS_ABI,
+      block: blockPrior.height,
+      permitFailure: true,
+    }),
+  ]);
+
+  return Object.fromEntries(
+    addresses.map((address, i) => {
+      const current = Number(ratesNow.output?.[i]?.output);
+      const past = Number(ratesPrior.output?.[i]?.output);
+      const apy =
+        current > 0 && past > 0
+          ? ((current / past) ** (YEAR / elapsed) - 1) * 100
+          : null;
+      const validApy = Number.isFinite(apy) && apy > -100 && apy < 1e6;
+      return [address.toLowerCase(), validApy ? apy : null];
+    })
+  );
+}
+
+function buildPool(vault, tvlUsd, onchainApyBase) {
   const chain = CHAIN_BY_ID[vault.chainId];
   // underlyingAssetApy is intentionally left out: DefiLlama manages it on the frontend
   // apyReward and rewardTokens are set in withRewards
@@ -72,7 +127,9 @@ function buildPool(vault, tvlUsd) {
     project: 'ipor-fusion',
     symbol: vault.asset,
     tvlUsd,
-    apyBase: toNumber(vault.apy),
+    apyBase: Number.isFinite(onchainApyBase)
+      ? onchainApyBase
+      : toNumber(vault.apy),
     underlyingTokens: [vault.assetAddress],
     poolMeta: vault.name,
     url: `https://app.ipor.io/fusion/${
@@ -160,19 +217,35 @@ const apy = async () => {
       return true;
     });
 
+  const now = Math.floor(Date.now() / 1000);
   const tvlUsdByVault = {};
+  const apyBaseByVault = {};
   for (const chain of new Set(
     vaults.map((vault) => CHAIN_BY_ID[vault.chainId])
   )) {
     const addresses = vaults
       .filter((vault) => CHAIN_BY_ID[vault.chainId] === chain)
       .map((vault) => vault.address);
-    Object.assign(tvlUsdByVault, await getTvlUsdByVault(chain, addresses));
+    const [tvlUsd, apyBase] = await Promise.all([
+      getTvlUsdByVault(chain, addresses),
+      getApyByVault(chain, addresses, now).catch((e) => {
+        console.error(
+          `ipor-fusion: 7d on-chain APY failed for ${chain}: ${e.message}`
+        );
+        return {};
+      }),
+    ]);
+    Object.assign(tvlUsdByVault, tvlUsd);
+    Object.assign(apyBaseByVault, apyBase);
   }
 
   const pools = await addMerklRewardApy(
     vaults.map((vault) =>
-      buildPool(vault, tvlUsdByVault[vault.address.toLowerCase()])
+      buildPool(
+        vault,
+        tvlUsdByVault[vault.address.toLowerCase()],
+        apyBaseByVault[vault.address.toLowerCase()]
+      )
     ),
     MERKL_PROTOCOL_ID,
     undefined,
@@ -184,6 +257,7 @@ const apy = async () => {
 
 module.exports = {
   protocolId: '5145',
+  apyWindowDays: APY_WINDOW_DAYS,
   timetravel: false,
   apy,
 };
