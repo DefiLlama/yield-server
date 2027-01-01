@@ -10,6 +10,9 @@ const MIN_TVL_USD = 10000;
 // Algorand pays block rewards only to online, eligible accounts in this range (ALGO).
 const MIN_ELIGIBLE = 30000;
 const MAX_ELIGIBLE = 70e6;
+// A validator holding more than this share of online stake is saturated: the
+// contract diminishes its stakers' reward and sends the excess to the fee sink.
+const SATURATION_SHARE = 0.1;
 
 const globalState = async (id) =>
   Object.fromEntries(
@@ -57,7 +60,10 @@ const networkRate = async () => {
   const online = (await utils.getData(`${ALGOD}/v2/ledger/supply`))[
     'online-money'
   ];
-  return ((perBlock * (365 * 86400)) / blockTime / online) * 100;
+  return {
+    rate: ((perBlock * (365 * 86400)) / blockTime / online) * 100,
+    saturation: (online / 1e6) * SATURATION_SHARE,
+  };
 };
 
 // ValidatorInfo as ABI-encoded in the registry box 'v' + validator id.
@@ -88,7 +94,7 @@ const validator = async (id) => {
 
 const apy = async () => {
   const numValidators = (await globalState(REGISTRY)).numV;
-  const rate = await networkRate();
+  const { rate, saturation } = await networkRate();
   const coin = 'coingecko:algorand';
   const price = (
     await utils.getData(utils.getPriceApiUrl(`/prices/current/${coin}`))
@@ -118,13 +124,19 @@ const apy = async () => {
         earning += p.staked;
     }
 
+    // share of the reward that reaches stakers (StakingPool.epochBalanceUpdate)
+    const kept =
+      staked > saturation
+        ? Math.min(saturation / staked, 1 - v.commission / 100)
+        : 1 - v.commission / 100;
+
     result.push({
       pool: `${REGISTRY}-${id}-algorand`,
       chain: utils.formatChain('algorand'),
       project: 'reti-pooling',
       symbol: 'ALGO',
       tvlUsd: staked * price,
-      apyBase: rate * (1 - v.commission / 100) * (earning / staked),
+      apyBase: rate * kept * (earning / staked),
       underlyingTokens: ['1'],
       token: null,
       poolMeta: `Validator ${id}, ${v.commission}% commission${
