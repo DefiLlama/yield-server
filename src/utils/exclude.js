@@ -2625,6 +2625,11 @@ const excludePools = [
   // down from $15.18M to $1.00M on 2026-11-12 with shares unchanged (pps 1.016 -> 0.067),
   // vault holds 0 USDC. not depositable, so not a listable pool (2026-11-16)
   '0x396A3f77EE1faf5A3C46e878bA7b7a2dcbe55517-Ethereum',
+  // save side-market reserves of fake tokens, valued at their creator's oracle (#3496)
+  'J429uoTV1SUQPaRApxUKPsL1Qgx1gB2KAGs5weoCRfVy', // LST DAI, fake mint; Save marks the pool fraudulent
+  '7o7RnwQj19z73JbWEEBKvxkej8o8Rn4ghtoneABS4kSJ', // LST USDT, fake mint
+  'AwGnKfsHvvYdi2tAaUze1B1Cz26bnetRWdMZkBxJuv7z', // Jupiter LP USDT, fake mint
+  '7mYFEmyPHVxaGY929Y3HW7jWpX4fWXm6wNrbXGcaTpsv', // ScarCoin STCC
 ];
 
 const boundaries = {
