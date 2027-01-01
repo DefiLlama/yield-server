@@ -1,6 +1,7 @@
 const sdk = require('@defillama/sdk');
 const axios = require('axios');
 const utils = require('../utils');
+const KNOWN_VAULTS = require('./vaults.json');
 
 const API_URL = 'https://api.centrifuge.io/v1/graphql';
 const HTTP_TIMEOUT_MS = 15000;
@@ -73,6 +74,29 @@ async function fetchVaults() {
     cursor = page.pageInfo.endCursor;
   }
   return items;
+}
+
+// api.centrifuge.io stopped resolving on 2027-01-01: fall back to the vaults listed
+// before then (checked on-chain), so only vaults added since are missed
+function knownVaults() {
+  const ids = Object.fromEntries(
+    Object.entries(CHAIN_MAP).map(([id, chain]) => [chain, id])
+  );
+  return KNOWN_VAULTS.map((v) => ({
+    id: v.vault,
+    centrifugeId: ids[v.chain],
+    assetAddress: v.asset,
+    tokenId: v.share,
+    token: {
+      name: v.name,
+      symbol: v.symbol,
+      decimals: v.decimals,
+      tokenInstances: {
+        items: [{ centrifugeId: ids[v.chain], address: v.share }],
+      },
+    },
+    asset: { symbol: v.assetSymbol, decimals: v.assetDecimals },
+  }));
 }
 
 async function processChain(chain, vaults) {
@@ -210,7 +234,10 @@ async function processChain(chain, vaults) {
 }
 
 const apy = async () => {
-  const allVaults = await fetchVaults();
+  const allVaults = await fetchVaults().catch((e) => {
+    console.error('centrifuge: api failed, using known vaults:', e.message);
+    return knownVaults();
+  });
 
   // Group by chain, dedup by token per chain (one vault per share class)
   const byChain = {};
