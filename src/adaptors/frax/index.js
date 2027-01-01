@@ -138,15 +138,24 @@ const getSfrxusdPools = async (apyBase) => {
   return { ethereumTvlUsd, pricePerShare, remote };
 };
 
+const SFRAX = '0xA663B02CF0a4b149d2aD41910CB81e23e1c41c32';
+
 const apy = async (timestamp) => {
-  const sfrax = await utils.getERC4626Info(
-    '0xA663B02CF0a4b149d2aD41910CB81e23e1c41c32',
-    'ethereum',
-    timestamp
-  );
+  // sFRAX rewards stream in 7-day cycles, and the share price is flat from the
+  // end of a cycle until the next sync. A 1-day window gives 0 on those days.
+  const [sfrax, { apyBase: sfraxApyBase }] = await Promise.all([
+    utils.getERC4626Info(SFRAX, 'ethereum', timestamp),
+    utils.getRateGrowth({
+      chain: 'ethereum',
+      target: SFRAX,
+      abi: 'function convertToAssets(uint256) view returns (uint256)',
+      params: ['1000000000000000000'],
+    }),
+  ]);
   const { tvl: sfraxTvl, ...restSfrax } = sfrax;
   const sfraxvault = {
     ...restSfrax,
+    apyBase: sfraxApyBase,
     project: 'frax',
     symbol: `sFRAX`,
     tvlUsd: sfraxTvl / 1e18,
