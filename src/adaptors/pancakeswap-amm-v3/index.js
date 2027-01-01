@@ -27,6 +27,14 @@ const chains = {
   ),
 };
 
+// Used when a chain's subgraph fails or returns no pools. The Graph's Base
+// deployment currently answers every query with an indexer indexing_error; the
+// PancakeSwap explorer API serves the same v3 pools (it only lists pools traded
+// in the last 24 hours) and is already the BSC source.
+const FALLBACK_SOURCES = {
+  base: EXPLORER_API,
+};
+
 // Exclude tokens that inflate TVL
 const BLACKLISTED_TOKENS = {
   bsc: [
@@ -335,12 +343,31 @@ const main = async (timestamp = null) => {
     await Promise.all(
       Object.entries(chains).map(async ([chain, url]) => {
         console.log(chain);
+        const fallbackUrl = FALLBACK_SOURCES[chain];
         try {
           // cakeAPRsByChain[utils.formatChain(chain)] = await getCakeAprs(chain);
 
-          return await topLvl(
+          const pools = await topLvl(
             chain,
             url,
+            query,
+            queryPrior,
+            'v3',
+            timestamp,
+            stablecoins
+          );
+          if (pools.length || !fallbackUrl) return pools;
+          console.log(`${chain}: primary source returned no pools`);
+        } catch (err) {
+          console.log(err);
+          if (!fallbackUrl) return [];
+        }
+
+        try {
+          console.log(`${chain}: falling back to ${fallbackUrl}`);
+          return await topLvl(
+            chain,
+            fallbackUrl,
             query,
             queryPrior,
             'v3',
