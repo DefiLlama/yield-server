@@ -52,7 +52,10 @@ const getApy = async () => {
       chain: utils.formatChain('tron'),
       project: 'justlend-v1',
       symbol: market.collateralSymbol,
-      tvlUsd: Number(market.depositedUSD) - Number(market.borrowedUSD),
+      tvlUsd: Math.max(
+        Number(market.depositedUSD) - Number(market.borrowedUSD),
+        0
+      ),
       apyBase:
         ((Number(market.earnUSDPerDay) * 365) / Number(market.depositedUSD)) *
         100,
