@@ -1,45 +1,56 @@
+const axios = require('axios');
 const sdk = require('@defillama/sdk');
 const stellarSdk = require('@stellar/stellar-sdk');
-const { getPriceApiUrl, formatChain, getPriceApiData } = require('../utils');
+const { getPriceApiUrl, formatChain, getPriceApiData, withRetry } = require('../utils');
 
-const VAULTS = [
-  // ETHEREUM — Lagoon
-  { sdkChain: 'ethereum', address: '0xdae854d0896ad2fee335689a3f7b4a95fd1a3e46', name: 'Gami USDC', url: 'https://gamilabs.io/vaults/1/0xdae854d0896ad2fee335689a3f7b4a95fd1a3e46' },
-  { sdkChain: 'ethereum', address: '0x9ff1883ec71d6f6990cb50575cce8ee83f9b8fed', name: 'Gami USDC High Yield', url: 'https://gamilabs.io/vaults/1/0x9ff1883ec71d6f6990cb50575cce8ee83f9b8fed' },
-  { sdkChain: 'ethereum', address: '0x33e1339567c183fbadcb43f72d11c47229d468ab', name: 'Gami Stake DAO USDC', url: 'https://gamilabs.io/vaults/1/0x33e1339567c183fbadcb43f72d11c47229d468ab' },
-  { sdkChain: 'ethereum', address: '0x57e6824a8b15b709cefb4ccef644ba1349057e77', name: 'xBTCY', url: 'https://gamilabs.io/vaults/1/0x57e6824a8b15b709cefb4ccef644ba1349057e77' },
-  { sdkChain: 'ethereum', address: '0x2a676c2744421b4fae65ce86b47adacb620047d4', name: 'Gami hemiBTC', url: 'https://gamilabs.io/vaults/1/0x2a676c2744421b4fae65ce86b47adacb620047d4' },
-  { sdkChain: 'ethereum', address: '0x2031eceec018549a2c729cacd6c0bfc4be2524ed', name: 'Gami ETH', url: 'https://gamilabs.io/vaults/1/0x2031eceec018549a2c729cacd6c0bfc4be2524ed' },
-  { sdkChain: 'ethereum', address: '0xfab0f56c28e3f874b15922b213e696f37b670916', name: 'Coinshift USPC Prime', url: 'https://gamilabs.io/vaults/1/0xfab0f56c28e3f874b15922b213e696f37b670916' },
-  { sdkChain: 'ethereum', address: '0x09252d2c4afca9b1479efdd39faa53de9ff23114', name: 'Coinshift USPC High Yield', url: 'https://gamilabs.io/vaults/1/0x09252d2c4afca9b1479efdd39faa53de9ff23114' },
-  // ETHEREUM — Gearbox
-  { sdkChain: 'ethereum', address: '0x683faf5bafd88d4c383ccaf3d61c26af2e164409', name: 'Gami Gearbox WBTC', url: 'https://gamilabs.io/vaults/1/0x683faf5bafd88d4c383ccaf3d61c26af2e164409' },
-  // ETHEREUM — Midas (turtlePST, co-curated with Turtle). Not ERC-4626: priced via its
-  // getDataInBase18() data feed (USD per share, 1e18). See processMidas below.
-  { sdkChain: 'ethereum', address: '0xc462f87f78abdd27b1e41c9ede862275d2c7f36b', name: 'turtlePST', url: 'https://gamilabs.io/vaults/1/0xc462f87f78abdd27b1e41c9ede862275d2c7f36b', isMidas: true, feed: '0xbd5BaeD1424EC9EF76b7924bFB9342078f5817E6', underlying: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48' },
-  // BASE — Spectra (TVL/APY sourced from the Spectra API by MetaVault address; the
-  // on-chain wrapper's totalAssets() undercounts capital deployed into Spectra positions)
-  { sdkChain: 'base', address: '0x776f95321a0285f8bcde149e3264d16dc08da69a', name: 'Gami Spectra USDC', url: 'https://gamilabs.io/vaults/8453/0x5e93e1193a5e297cba0856e9b3f22b6e05429b9a', isSpectra: true, spectraMetavault: '0x5e93e1193a5e297cba0856e9b3f22b6e05429b9a' },
-  // FLARE — Spectra
-  { sdkChain: 'flare', address: '0x6420a613e936602ca3f1ad5680b3f4d47d473bf1', name: 'Flare XRP Yield Prime', url: 'https://gamilabs.io/vaults/14/0x0c4f32c53d4b91a019c7c9d8da14af140295eef6', isSpectra: true, spectraMetavault: '0x0c4f32c53d4b91a019c7c9d8da14af140295eef6' },
-  // HEMI — Lagoon
-  { sdkChain: 'hemi', address: '0x1e32c96757c07775ca4fc796c4f4311722eaf35e', name: 'Hemi USDC', url: 'https://gamilabs.io/vaults/43111/0x1e32c96757c07775ca4fc796c4f4311722eaf35e' },
-  // AVAX — Lagoon
-  { sdkChain: 'avax', address: '0xb3a2bcb30c1460d88db18b42a29fae2399952874', name: 'USDC Avalanche Core', url: 'https://gamilabs.io/vaults/43114/0xb3a2bcb30c1460d88db18b42a29fae2399952874' },
-  // AVAX — Silo Vaults V2
-  // NOTE: Silo Vault V2 uses ERC-4626 with a decimal offset of 6 (inflation-attack mitigation
-  // per Silo V2 design). Because of this offset, convertToAssets(10^shareDec) returns an
-  // integer-rounded value (~1) that loses precision. We therefore compute APY from the
-  // totalAssets/totalSupply raw ratio rather than convertToAssets — this is precise
-  // regardless of decimal offset and works for all ERC-4626 vaults in this adapter.
-  { sdkChain: 'avax', address: '0x1F0570a081FeE0e4dF6eAC470f9d2D53CDEDa1c5', name: 'Gami Silo USDC', url: 'https://gamilabs.io/vaults/43114/0x1F0570a081FeE0e4dF6eAC470f9d2D53CDEDa1c5' },
-  { sdkChain: 'avax', address: '0x0F78Ea587D8E2950319e0b467c665bD2CB73051B', name: 'Gami Silo AVAX', url: 'https://gamilabs.io/vaults/43114/0x0F78Ea587D8E2950319e0b467c665bD2CB73051B' },
-  // ROBINHOOD CHAIN — T3tris (migrated Gami WBTC vault; standard ERC-4626).
-  // sdkChain 'robinhood' matches DefiLlama's chain id (formatChain -> 'Robinhood Chain').
-  // Underlying WBTC on robinhood is not yet priced by the DefiLlama price API, so this
-  // pool is omitted until a price is available (processChain drops entries with no price).
-  { sdkChain: 'robinhood', address: '0xd5c6c79692715145098a65d1eb1f2a10c524f8e8', name: 'Gami WBTC', url: 'https://gamilabs.io/vaults/4663/0xd5c6c79692715145098a65d1eb1f2a10c524f8e8' },
-];
+// Public registry of the vaults curated by Gami Labs. It only lists which vaults to report:
+// TVL, APY and prices are computed below.
+const REGISTRY_API = 'https://nav-api.cd2a.fr/public-api/defillama/yields';
+const EVM_CHAINS = ['ethereum', 'base', 'flare', 'hemi', 'avax', 'robinhood'];
+
+// Throws on any unusable response, so a registry outage never looks like an empty vault list.
+async function getVaults() {
+  const { data } = await withRetry(() => axios.get(REGISTRY_API, { timeout: 10000 }));
+  if (data?.version !== 1 || !Array.isArray(data.vaults) || !data.vaults.length)
+    throw new Error('gami-labs: invalid vault registry');
+
+  return data.vaults.map((v) => {
+    const id = `${v.address} on ${v.chain}`;
+    if (!v.address || !v.name || !v.url)
+      throw new Error(`gami-labs: incomplete registry entry ${id}`);
+
+    const vault = { sdkChain: v.chain, address: v.address, name: v.name, url: v.url };
+    if (v.type === 'upshift_stellar' && v.chain === 'stellar')
+      return { ...vault, isStellar: true };
+    if (!EVM_CHAINS.includes(v.chain))
+      throw new Error(`gami-labs: unsupported chain for ${v.type} vault ${id}`);
+
+    switch (v.type) {
+      // Silo Vault V2 uses ERC-4626 with a decimal offset of 6 (inflation-attack mitigation
+      // per Silo V2 design). Because of this offset, convertToAssets(10^shareDec) returns an
+      // integer-rounded value (~1) that loses precision. We therefore compute APY from the
+      // totalAssets/totalSupply raw ratio rather than convertToAssets — this is precise
+      // regardless of decimal offset and works for all ERC-4626 vaults in this adapter.
+      case 'erc4626':
+      case 'silo':
+        return vault;
+      // Not ERC-4626: priced via its getDataInBase18() data feed (USD per share, 1e18).
+      // See processMidas below.
+      case 'midas':
+        if (!v.feed || !v.underlying)
+          throw new Error(`gami-labs: missing feed or underlying for ${id}`);
+        return { ...vault, isMidas: true, feed: v.feed, underlying: v.underlying };
+      // TVL/APY sourced from the Spectra API by MetaVault address; the on-chain wrapper's
+      // totalAssets() undercounts capital deployed into Spectra positions.
+      case 'spectra':
+        if (!v.spectra_metavault || !SPECTRA_SLUG[v.chain])
+          throw new Error(`gami-labs: missing metavault or Spectra chain for ${id}`);
+        return { ...vault, isSpectra: true, spectraMetavault: v.spectra_metavault };
+      default:
+        throw new Error(`gami-labs: unsupported vault type ${v.type} for ${id}`);
+    }
+  });
+}
 
 const ABI = {
   asset: 'address:asset',
@@ -85,10 +96,6 @@ function collectRewardAddrs(node, out) {
 // TVL (USD), historical share-price APY, and campaign top-up APY for these vaults.
 const AUGUST_API =
   'https://api.augustdigital.io/api/v1/tokenized_vault?status=active&load_subaccounts=false&load_snapshots=false';
-const STELLAR_VAULT_ADDRESSES = [
-  'CCL3WITWFFXIHV2I52ECV5DPIEOFSTU3PBPR53ILPLF2IP5KHECXRUTY', // Gami earnUSDC
-  'CC6TRAPQD3NK7THUKWPV5SL2JHKQGNXZVB6S6MVYFSLRWAKEFUWZKZ7J', // Gami earnXLM
-];
 const SOROBAN_RPC_URL = 'https://soroban-rpc.creit.tech/';
 // Deterministic, unfunded account used only to simulate read-only Soroban calls.
 const SOROBAN_READ_ACCOUNT = stellarSdk.StrKey.encodeEd25519PublicKey(Buffer.alloc(32));
@@ -405,7 +412,7 @@ async function processSpectra(sdkChain, vaults) {
 
 // Stellar vaults: pull TVL (USD) and the August horizon/campaign APY split,
 // matched by Soroban contract address. Reported under the gami-labs project.
-async function processStellar() {
+async function processStellar(stellarVaults) {
   let vaults;
   try {
     vaults = await fetchJson(AUGUST_API);
@@ -419,7 +426,7 @@ async function processStellar() {
 
   const server = new stellarSdk.rpc.Server(SOROBAN_RPC_URL);
 
-  const pools = await Promise.all(STELLAR_VAULT_ADDRESSES.map(async addr => {
+  const pools = await Promise.all(stellarVaults.map(async ({ address: addr, url }) => {
     const v = byAddr[addr.toUpperCase()];
     if (!v) return null;
 
@@ -453,7 +460,7 @@ async function processStellar() {
       pricePerShare,
       underlyingTokens: meta.deposit_token_address ? [meta.deposit_token_address] : undefined,
       poolMeta: v.vault_name,
-      url: `https://gamilabs.io/vaults/100148/${addr}`,
+      url,
     };
     if (histValid) {
       pool.apyBase = histApy * 100;
@@ -474,14 +481,15 @@ async function processStellar() {
 }
 
 const apy = async () => {
+  const vaults = await getVaults();
   const groupByChain = (vaults) => vaults.reduce((acc, v) => {
     (acc[v.sdkChain] ||= []).push(v);
     return acc;
   }, {});
 
-  const onchainByChain = groupByChain(VAULTS.filter(v => !v.isSpectra && !v.isMidas));
-  const spectraByChain = groupByChain(VAULTS.filter(v => v.isSpectra));
-  const midasByChain = groupByChain(VAULTS.filter(v => v.isMidas));
+  const onchainByChain = groupByChain(vaults.filter(v => !v.isSpectra && !v.isMidas && !v.isStellar));
+  const spectraByChain = groupByChain(vaults.filter(v => v.isSpectra));
+  const midasByChain = groupByChain(vaults.filter(v => v.isMidas));
 
   // Isolate failures per source so one unreachable chain/API can't drop the whole adapter
   // (e.g. a chain not yet in the installed SDK, or a temporarily down external API).
@@ -491,7 +499,7 @@ const apy = async () => {
     ...Object.entries(onchainByChain).map(([chain, vaults]) => safe(processChain(chain, vaults))),
     ...Object.entries(spectraByChain).map(([chain, vaults]) => safe(processSpectra(chain, vaults))),
     ...Object.entries(midasByChain).map(([chain, vaults]) => safe(processMidas(chain, vaults))),
-    safe(processStellar()),
+    safe(processStellar(vaults.filter(v => v.isStellar))),
   ]);
 
   return results.flat();
