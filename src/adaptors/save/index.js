@@ -92,22 +92,26 @@ const main = async () => {
       reserveConfig.marketName.slice(1) +
       ' Pool';
 
+    // reserve oracles only refresh on use, so the reserve's own price is a fallback
+    const price =
+      prices[priceKey(reserveData)]?.price || liquidity.marketPrice / 10 ** 18;
+
     // available liquidity
     const tvlUsd =
       (Number(liquidity.availableAmount) / 10 ** liquidity.mintDecimals) *
-      (liquidity.marketPrice / 10 ** 18);
+      price;
 
     // total borrow
     const totalBorrowUsd =
       (Number(liquidity.borrowedAmountWads / 1e18) /
         10 ** liquidity.mintDecimals) *
-      (liquidity.marketPrice / 10 ** 18);
+      price;
 
     const totalSupplyUsd = tvlUsd + totalBorrowUsd;
     const borrowLimitUsd =
       (Number(reserveData.reserve.config.borrowLimit) /
         10 ** liquidity.mintDecimals) *
-      (liquidity.marketPrice / 10 ** 18);
+      price;
     const availableBorrowUsd = borrowLimitUsd
       ? Math.max(Math.min(tvlUsd, borrowLimitUsd - totalBorrowUsd), 0)
       : 0;
