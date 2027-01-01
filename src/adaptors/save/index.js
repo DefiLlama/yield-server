@@ -24,6 +24,7 @@ const main = async () => {
     market.reserves.map((reserve) => ({
       ...reserve,
       marketName: market.name,
+      isPrimary: market.isPrimary,
     }))
   );
 
@@ -44,10 +45,23 @@ const main = async () => {
   const configsByAddress = new Map(
     reservesConfigs.map((reserve) => [reserve.address, reserve])
   );
-  const reserveRows = reserves
+  const knownRows = reserves
     .flat()
     .filter((reserveData) => configsByAddress.has(reserveData.reserve.address))
     .filter((reserveData) => !isFullyBorrowed(reserveData.reserve));
+
+  // outside the main market the pool creator picks token and oracle, so a made up
+  // token can carry any price: only keep tokens that have a market price
+  const priceKey = ({ reserve }) => `solana:${reserve.liquidity.mintPubkey}`;
+  const prices = await utils.getPriceApiCoins(
+    [...new Set(knownRows.map(priceKey))],
+    { strict: true }
+  );
+  const reserveRows = knownRows.filter(
+    (row) =>
+      configsByAddress.get(row.reserve.address).isPrimary ||
+      prices[priceKey(row)]?.price > 0
+  );
 
   return reserveRows.map((reserveData) => {
     const reserveConfig = configsByAddress.get(reserveData.reserve.address);
@@ -78,22 +92,26 @@ const main = async () => {
       reserveConfig.marketName.slice(1) +
       ' Pool';
 
+    // reserve oracles only refresh on use, so the reserve's own price is a fallback
+    const price =
+      prices[priceKey(reserveData)]?.price || liquidity.marketPrice / 10 ** 18;
+
     // available liquidity
     const tvlUsd =
       (Number(liquidity.availableAmount) / 10 ** liquidity.mintDecimals) *
-      (liquidity.marketPrice / 10 ** 18);
+      price;
 
     // total borrow
     const totalBorrowUsd =
       (Number(liquidity.borrowedAmountWads / 1e18) /
         10 ** liquidity.mintDecimals) *
-      (liquidity.marketPrice / 10 ** 18);
+      price;
 
     const totalSupplyUsd = tvlUsd + totalBorrowUsd;
     const borrowLimitUsd =
       (Number(reserveData.reserve.config.borrowLimit) /
         10 ** liquidity.mintDecimals) *
-      (liquidity.marketPrice / 10 ** 18);
+      price;
     const availableBorrowUsd = borrowLimitUsd
       ? Math.max(Math.min(tvlUsd, borrowLimitUsd - totalBorrowUsd), 0)
       : 0;
