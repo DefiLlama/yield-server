@@ -74,51 +74,17 @@ const calculateTVL = async (chain = CHAIN) => {
 };
 
 /* ---------------------------------
-   APY Calculation Section
-----------------------------------*/
-const calculateAPY = async (currentRate, scalingFactor, chain = CHAIN) => {
-  const now = Math.floor(Date.now() / 1000);
-  const t1d = now - 86400;
-  const t7d = now - 86400 * 7;
-
-  const [b1, b7] = await Promise.all([
-    utils.getPriceApiData(`/block/${chain}/${t1d}`),
-    utils.getPriceApiData(`/block/${chain}/${t7d}`),
-  ]);
-
-  const block1d = b1?.height;
-  const block7d = b7?.height;
-
-  const [r1, r7] = await Promise.all([
-    sdk.api.abi.call({
-      target: LHYPE_ACCOUNTANT,
-      abi: accountantAbi.find((m) => m.name === 'getRate'),
-      block: block1d,
-      chain,
-    }),
-    sdk.api.abi.call({
-      target: LHYPE_ACCOUNTANT,
-      abi: accountantAbi.find((m) => m.name === 'getRate'),
-      block: block7d,
-      chain,
-    }),
-  ]);
-
-  const apy1d = ((Number(currentRate) - Number(r1.output)) / scalingFactor) * 365 * 100;
-  const apy7d = ((Number(currentRate) - Number(r7.output)) / scalingFactor / 7) * 365 * 100;
-
-  return {
-    apy1d,
-    apy7d,
-  };
-};
-
-/* ---------------------------------
    Adapter Export
 ----------------------------------*/
 const apy = async () => {
   const { tvlUsd, currentRate, scalingFactor } = await calculateTVL(CHAIN);
-  const { apy1d, apy7d } = await calculateAPY(currentRate, scalingFactor, CHAIN);
+  // The rate only changes every 2 or 3 days, so a 1-day window gives 0 on most
+  // days and too much on the others.
+  const { apyBase } = await utils.getRateGrowth({
+    chain: CHAIN,
+    target: LHYPE_ACCOUNTANT,
+    abi: accountantAbi.find((m) => m.name === 'getRate'),
+  });
 
   const pool = {
     pool: `${LHYPE}-${CHAIN}`.toLowerCase(),
@@ -126,8 +92,8 @@ const apy = async () => {
     chain: utils.formatChain(CHAIN),
     symbol: 'LHYPE',
     tvlUsd,
-    apyBase: apy1d,
-    apyBase7d: apy7d,
+    apyBase,
+    apyBase7d: apyBase,
     ...(Number(currentRate) / scalingFactor > 0 && { pricePerShare: Number(currentRate) / scalingFactor }),
     underlyingTokens: [UNDERLYING],
   };
@@ -138,6 +104,7 @@ const apy = async () => {
 module.exports = {
   protocolId: '5871',
   apy,
+  apyWindowDays: 7,
   timetravel: false,
   url: 'https://app.loopingcollective.org/product/lhype',
 };
