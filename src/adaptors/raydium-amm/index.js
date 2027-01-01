@@ -5,6 +5,7 @@ const API_URL =
 const MAX_PAGES = 200;
 const MIN_TVL_USD = 10_000;
 const MAX_PRICE_DIVERGENCE = 2;
+const AMM_V4_PROGRAM = '675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8';
 
 // raydium's tvl values a mint coins.llama.fi can't price at the pool's own
 // price, so a pool holding ~all of a fresh mint's supply against 40k USDC
@@ -34,6 +35,19 @@ const tvlUsd = (pool, prices) => {
   const tvl = pool.price > 0 ? priced + Math.min(unpriced, priced) : priced;
   return Number.isFinite(tvl) ? Math.min(pool.tvl, tvl) : pool.tvl;
 };
+
+// volumeFee is the whole swap fee. clmm and cpmm pools carry the protocol's and
+// the fund's cut of it in their config, in millionths. amm v4 pools have no
+// config in the api: 12% is raydium's documented default, which covers
+// essentially every live one (docs.raydium.io/products/amm-v4/fees)
+const lpFeeShare = ({ config, programId }) => {
+  if (config) return 1 - (config.protocolFeeRate + config.fundFeeRate) / 1e6;
+  return programId === AMM_V4_PROGRAM ? 0.88 : 1;
+};
+
+// raydium's own feeApr annualises the whole fee, and takes a week x30, not x52
+const feeApy = (pool, volumeFee, periods) =>
+  ((100 * volumeFee * periods) / pool.tvl) * lpFeeShare(pool);
 
 const fetchPools = async () => {
   const pools = [];
@@ -74,13 +88,13 @@ const apy = async () => {
       project: 'raydium-amm',
       symbol: `${pool.mintA.symbol}-${pool.mintB.symbol}`,
       tvlUsd: tvlUsd(pool, prices),
-      apyBase: pool.day.feeApr,
+      apyBase: feeApy(pool, pool.day.volumeFee, 365),
       apyReward,
       rewardTokens:
         apyReward > 0
           ? pool?.rewardDefaultInfos?.map((r) => r.mint?.address)
           : [],
-      apyBase7d: pool.week.feeApr,
+      apyBase7d: feeApy(pool, pool.week.volumeFee, 52),
       volumeUsd1d: pool.day.volume,
       volumeUsd7d: pool.week.volume,
       poolMeta: `${pool.type} - ${pool.feeRate * 100}%`,
