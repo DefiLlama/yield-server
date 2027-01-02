@@ -8,22 +8,24 @@ const { getPriceApiUrl, formatChain, getPriceApiData, withRetry } = require('../
 const REGISTRY_API = 'https://nav-api.cd2a.fr/public-api/defillama/yields';
 const EVM_CHAINS = ['ethereum', 'base', 'flare', 'hemi', 'avax', 'robinhood'];
 
-// Throws on any unusable response, so a registry outage never looks like an empty vault list.
+// Throws on an unusable registry, so an outage never looks like an empty vault list.
+// Entries this adapter can't handle are skipped, so one new vault can't drop the rest.
 async function getVaults() {
   const { data } = await withRetry(() => axios.get(REGISTRY_API, { timeout: 10000 }));
   if (data?.version !== 1 || !Array.isArray(data.vaults) || !data.vaults.length)
     throw new Error('gami-labs: invalid vault registry');
 
-  return data.vaults.map((v) => {
+  const skip = (msg) => console.warn(`gami-labs: skipping ${msg}`);
+  const vaults = data.vaults.map((v) => {
     const id = `${v.address} on ${v.chain}`;
-    if (!v.address || !v.name || !v.url)
-      throw new Error(`gami-labs: incomplete registry entry ${id}`);
+    if (typeof v.address !== 'string' || !v.name || !v.url)
+      return skip(`incomplete registry entry ${id}`);
 
     const vault = { sdkChain: v.chain, address: v.address, name: v.name, url: v.url };
     if (v.type === 'upshift_stellar' && v.chain === 'stellar')
       return { ...vault, isStellar: true };
     if (!EVM_CHAINS.includes(v.chain))
-      throw new Error(`gami-labs: unsupported chain for ${v.type} vault ${id}`);
+      return skip(`unsupported chain for ${v.type} vault ${id}`);
 
     switch (v.type) {
       // Silo Vault V2 uses ERC-4626 with a decimal offset of 6 (inflation-attack mitigation
@@ -38,18 +40,21 @@ async function getVaults() {
       // See processMidas below.
       case 'midas':
         if (!v.feed || !v.underlying)
-          throw new Error(`gami-labs: missing feed or underlying for ${id}`);
+          return skip(`missing feed or underlying for ${id}`);
         return { ...vault, isMidas: true, feed: v.feed, underlying: v.underlying };
       // TVL/APY sourced from the Spectra API by MetaVault address; the on-chain wrapper's
       // totalAssets() undercounts capital deployed into Spectra positions.
       case 'spectra':
         if (!v.spectra_metavault || !SPECTRA_SLUG[v.chain])
-          throw new Error(`gami-labs: missing metavault or Spectra chain for ${id}`);
+          return skip(`missing metavault or Spectra chain for ${id}`);
         return { ...vault, isSpectra: true, spectraMetavault: v.spectra_metavault };
       default:
-        throw new Error(`gami-labs: unsupported vault type ${v.type} for ${id}`);
+        return skip(`unsupported vault type ${v.type} for ${id}`);
     }
-  });
+  }).filter(Boolean);
+
+  if (!vaults.length) throw new Error('gami-labs: no usable vaults in registry');
+  return vaults;
 }
 
 const ABI = {
