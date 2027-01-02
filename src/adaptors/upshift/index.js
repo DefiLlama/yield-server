@@ -4,6 +4,7 @@ const ethers = require('ethers');
 const utils = require('../utils');
 const abi = require('./abi')
 const { getMerklRewardsForChain } = require('../merkl/merkl-by-identifier');
+const { getV2VaultPools } = require('./v2-vaults');
 
 const APYRegistry = "0x3161676467636Ce9027AC16268Fd351861b052b4";
 const nativeToken = "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE";
@@ -13,7 +14,6 @@ const chainMapping = {
     avax: { chainId: '43114' },
     base: { chainId: '8453' },
     hyperliquid: { chainId: '999' },
-    monad: { chainId: '143' },
 };
 
 const projectName = 'upshift';
@@ -23,42 +23,6 @@ const extraPools = {
     hyperliquid: [
         '0xc061d38903b99aC12713B550C2CB44B221674F94', // hbBTC
     ],
-    monad: [
-        '0x36eDbF0C834591BFdfCaC0Ef9605528c75c406aA', // earnAUSD
-        '0x5E7568bf8DF8792aE467eCf5638d7c4D18A1881C', // earnMON
-        '0x42B3b62a6685E3a3F93483715Ef4300f5E7336CC', // earnAUSDloop
-    ],
-};
-
-// Vaults with non-standard interfaces (e.g. transparent proxies where ERC20 reverts)
-const customVaults = {
-    '0x36eDbF0C834591BFdfCaC0Ef9605528c75c406aA': {
-        symbol: 'earnAUSD',
-        decimals: 6,
-        underlying: '0x00000000eFE302BEAA2b3e6e1b18d08D69a9012a', // AUSD
-        underlyingDecimals: 6,
-        totalAssetsAbi: { inputs: [], name: 'getTotalAssets', outputs: [{ type: 'uint256' }], stateMutability: 'view', type: 'function' },
-        sharePriceAbi: { inputs: [], name: 'getSharePrice', outputs: [{ type: 'uint256' }], stateMutability: 'view', type: 'function' },
-        merklIdentifier: '0x103222f020e98Bba0AD9809A011FDF8e6F067496', // lpTokenAddress used by Merkl
-    },
-    '0x5E7568bf8DF8792aE467eCf5638d7c4D18A1881C': {
-        symbol: 'earnMON',
-        decimals: 18,
-        underlying: '0x3bd359C1119dA7Da1D913D1C4D2B7c461115433A', // WMON
-        underlyingDecimals: 18,
-        totalAssetsAbi: { inputs: [], name: 'getTotalAssets', outputs: [{ type: 'uint256' }], stateMutability: 'view', type: 'function' },
-        sharePriceAbi: { inputs: [], name: 'getSharePrice', outputs: [{ type: 'uint256' }], stateMutability: 'view', type: 'function' },
-        merklIdentifier: '0x8FA1365f6E39B7404737721a356B1d4a7b11cA7D', // lpTokenAddress used by Merkl
-    },
-    '0x42B3b62a6685E3a3F93483715Ef4300f5E7336CC': {
-        symbol: 'earnAUSDloop',
-        decimals: 6,
-        underlying: '0x754704Bc059F8C67012fEd69BC8A327a5aafb603', // USDC
-        underlyingDecimals: 6,
-        totalAssetsAbi: { inputs: [], name: 'getTotalAssets', outputs: [{ type: 'uint256' }], stateMutability: 'view', type: 'function' },
-        sharePriceAbi: { inputs: [], name: 'getSharePrice', outputs: [{ type: 'uint256' }], stateMutability: 'view', type: 'function' },
-        merklIdentifier: '0xEA7e0955D410C5BA9dAc457539EF0FA53a1399Ed', // lpTokenAddress used by Merkl
-    },
 };
 
 const SECONDS_PER_DAY = 86400;
@@ -75,7 +39,7 @@ const convertToAssetsAbi = {
 };
 
 // Batch-fetch 7d share prices for all pools on a chain, used as apyBase fallback when registry has no data
-const calcApyBase7dBatch = async (standardPools, customPoolAddrs, vaultData, chainKey) => {
+const calcApyBase7dBatch = async (allPools, vaultData, chainKey) => {
     const result = {};
     try {
         const [olderBlock] = await utils.getBlocksByTime(
@@ -83,9 +47,9 @@ const calcApyBase7dBatch = async (standardPools, customPoolAddrs, vaultData, cha
             chainKey
         );
 
-        // Standard vaults: batch convertToAssets at current and historical block
-        if (standardPools.length > 0) {
-            const calls = standardPools.map(p => ({
+        // Batch convertToAssets at current and historical block
+        if (allPools.length > 0) {
+            const calls = allPools.map(p => ({
                 target: p,
                 params: [ethers.BigNumber.from(10).pow(vaultData[p].decimals).toString()],
             }));
@@ -95,7 +59,7 @@ const calcApyBase7dBatch = async (standardPools, customPoolAddrs, vaultData, cha
                 sdk.api.abi.multiCall({ calls, abi: convertToAssetsAbi, chain: chainKey, block: olderBlock, permitFailure: true }),
             ]);
 
-            for (let i = 0; i < standardPools.length; i++) {
+            for (let i = 0; i < allPools.length; i++) {
                 const currRaw = currentRes.output[i]?.output;
                 const oldRaw = olderRes.output[i]?.output;
                 if (!currRaw || !oldRaw) continue;
@@ -105,40 +69,8 @@ const calcApyBase7dBatch = async (standardPools, customPoolAddrs, vaultData, cha
                     // Scale numerator by 1e18 to preserve precision in integer division
                     const SCALE = 10n ** 18n;
                     const ratio = ((curr - old) * SCALE) / old;
-                    result[standardPools[i]] = Number(ratio) / 1e18 * (365 / LOOKBACK_DAYS) * 100;
+                    result[allPools[i]] = Number(ratio) / 1e18 * (365 / LOOKBACK_DAYS) * 100;
                 }
-            }
-        }
-
-        // Custom vaults: individual calls with their custom sharePriceAbi
-        for (const addr of customPoolAddrs) {
-            const cv = customVaults[addr];
-            if (!cv.sharePriceAbi) continue;
-            try {
-                const [curr, old] = await Promise.all([
-                    sdk.api.abi.call({ target: addr, abi: cv.sharePriceAbi, chain: chainKey }),
-                    sdk.api.abi.call({ target: addr, abi: cv.sharePriceAbi, chain: chainKey, block: olderBlock }),
-                ]);
-                const currRaw = curr.output;
-                const oldRaw = old.output;
-                if (!currRaw || !oldRaw) {
-                    console.log(`Custom vault ${addr}: missing share price output (curr=${currRaw}, old=${oldRaw})`);
-                    continue;
-                }
-                const currVal = BigInt(currRaw);
-                const oldVal = BigInt(oldRaw);
-                if (oldVal > 0n && currVal > 0n) {
-                    const SCALE = 10n ** 18n;
-                    const ratio = ((currVal - oldVal) * SCALE) / oldVal;
-                    const apy = Number(ratio) / 1e18 * (365 / LOOKBACK_DAYS) * 100;
-                    if (isFinite(apy)) {
-                        result[addr] = apy;
-                    } else {
-                        console.log(`Custom vault ${addr}: non-finite APY (curr=${currRaw}, old=${oldRaw})`);
-                    }
-                }
-            } catch (e) {
-                console.log(`Custom vault ${addr} share price error: ${e.message}`);
             }
         }
     } catch {}
@@ -148,7 +80,7 @@ const calcApyBase7dBatch = async (standardPools, customPoolAddrs, vaultData, cha
 const getPoolUrl = (pool, chain) =>
     `https://app.upshift.finance/pools/${chainMapping[chain].chainId}/${pool}`;
 
-const getApy = async () => {
+const getV1VaultPools = async () => {
     const poolInfos = [];
     const getPoolsAbi = abi.find(a => a.name === 'getPools');
     const getPoolInfoAbi = abi.find(a => a.name === 'getPoolInfo');
@@ -179,24 +111,18 @@ const getApy = async () => {
                 return res?.success && res.output === true;
             }));
 
-            // Separate standard and custom vaults
-            const standardPools = allPools.filter(p => !customVaults[p]);
-            const customPoolAddrs = allPools.filter(p => customVaults[p]);
-
-            // Batch on-chain calls for standard vaults
-            const [symbolsRes, assetsRes, totalAssetsRes, decimalsRes] = standardPools.length > 0
-                ? await Promise.all([
-                    sdk.api.abi.multiCall({ calls: standardPools.map(p => ({ target: p })), abi: symbolAbi, chain: chainKey }),
-                    sdk.api.abi.multiCall({ calls: standardPools.map(p => ({ target: p })), abi: assetAbi, chain: chainKey }),
-                    sdk.api.abi.multiCall({ calls: standardPools.map(p => ({ target: p })), abi: totalAssetsAbi, chain: chainKey }),
-                    sdk.api.abi.multiCall({ calls: standardPools.map(p => ({ target: p })), abi: 'erc20:decimals', chain: chainKey }),
-                ])
-                : [{ output: [] }, { output: [] }, { output: [] }, { output: [] }];
+            // Batch on-chain calls
+            const [symbolsRes, assetsRes, totalAssetsRes, decimalsRes] = await Promise.all([
+                sdk.api.abi.multiCall({ calls: allPools.map(p => ({ target: p })), abi: symbolAbi, chain: chainKey }),
+                sdk.api.abi.multiCall({ calls: allPools.map(p => ({ target: p })), abi: assetAbi, chain: chainKey }),
+                sdk.api.abi.multiCall({ calls: allPools.map(p => ({ target: p })), abi: totalAssetsAbi, chain: chainKey }),
+                sdk.api.abi.multiCall({ calls: allPools.map(p => ({ target: p })), abi: 'erc20:decimals', chain: chainKey }),
+            ]);
 
             // Build vault data map
             const vaultData = {};
-            for (let i = 0; i < standardPools.length; i++) {
-                const addr = standardPools[i];
+            for (let i = 0; i < allPools.length; i++) {
+                const addr = allPools[i];
                 vaultData[addr] = {
                     symbol: symbolsRes.output[i].output,
                     underlying: assetsRes.output[i].output,
@@ -205,26 +131,11 @@ const getApy = async () => {
                 };
             }
 
-            // Fetch custom vault totalAssets
-            for (const addr of customPoolAddrs) {
-                const cv = customVaults[addr];
-                const totalAsset = (await sdk.api.abi.call({
-                    target: addr, abi: cv.totalAssetsAbi, chain: chainKey,
-                }))?.output;
-                vaultData[addr] = {
-                    symbol: cv.symbol,
-                    underlying: cv.underlying,
-                    totalAssets: totalAsset,
-                    decimals: cv.decimals,
-                    underlyingDecimals: cv.underlyingDecimals,
-                };
-            }
-
-            // Batch fetch underlying decimals for standard vaults
+            // Batch fetch underlying decimals
             // Native-token sentinels revert on erc20:decimals, so handle them separately
             const NATIVE_DECIMALS = 18;
             const erc20Pools = [];
-            for (const p of standardPools) {
+            for (const p of allPools) {
                 if (vaultData[p].underlying.toLowerCase() === nativeToken.toLowerCase()) {
                     vaultData[p].underlyingDecimals = NATIVE_DECIMALS;
                 } else {
@@ -244,7 +155,6 @@ const getApy = async () => {
 
             // Batch price fetch, APY registry, Merkl rewards, and 7d share prices in parallel
             const allUnderlying = [...new Set(allPools.map(p => vaultData[p].underlying))];
-            const merklIdentifiers = allPools.map(p => customVaults[p]?.merklIdentifier || p);
 
             const [prices, apyRegistryRes, merklRewards, apyBase7dMap] = await Promise.all([
                 utils.getPrices(allUnderlying, chainKey),
@@ -254,15 +164,14 @@ const getApy = async () => {
                     chain: 'base',
                     permitFailure: true,
                 }),
-                getMerklRewardsForChain(merklIdentifiers, chainKey),
-                calcApyBase7dBatch(standardPools, customPoolAddrs, vaultData, chainKey),
+                getMerklRewardsForChain(allPools, chainKey),
+                calcApyBase7dBatch(allPools, vaultData, chainKey),
             ]);
 
             // Build pool results
             for (let i = 0; i < allPools.length; i++) {
                 const addr = allPools[i];
                 const data = vaultData[addr];
-                const custom = customVaults[addr];
                 const registryEntry = apyRegistryRes.output[i];
                 const registryInfo =
                     Number(registryEntry?.output?.updatedAt) >= Date.now() / 1000 - REGISTRY_MAX_AGE
@@ -303,7 +212,7 @@ const getApy = async () => {
 
                 // Add Merkl rewards if available and not already set
                 if (!result.apyReward) {
-                    const rewards = merklRewards[merklIdentifiers[i].toLowerCase()];
+                    const rewards = merklRewards[addr.toLowerCase()];
                     if (rewards?.apyReward > 0) {
                         result.apyReward = rewards.apyReward;
                         result.rewardTokens = rewards.rewardTokens;
@@ -320,9 +229,12 @@ const getApy = async () => {
     return poolInfos.filter(p => utils.keepFinite(p));
 };
 
+const apy = async () => {
+    return (await Promise.all([getV1VaultPools(), getV2VaultPools()])).flat();
+};
 module.exports = {
-  protocolId: '5460',
+    protocolId: '5460',
     timetravel: false,
-    apy: getApy,
+    apy,
     url: 'https://www.upshift.finance/'
 };
