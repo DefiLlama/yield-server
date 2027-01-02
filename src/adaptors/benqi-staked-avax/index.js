@@ -25,51 +25,21 @@ const abi = {
 const ONE_E18 = '1000000000000000000';
 
 const main = async () => {
-  const now = Math.floor(Date.now() / 1000);
-  const timestamp1dAgo = now - 86400;
-  const timestamp7dAgo = now - 86400 * 7;
-
-  const [totalPooledAvax, block1dAgo, block7dAgo] = await Promise.all([
+  // Rewards reach the rate unevenly, so a 1-day window gives a much too high
+  // yearly rate after a day with more of them.
+  const [totalPooledAvax, { rate, apyBase }] = await Promise.all([
     sdk.api.abi.call({
       target: SAVAX_ADDRESS,
       chain: 'avax',
       abi: abi.totalPooledAvax,
     }),
-    utils.getPriceApiData(`/block/avax/${timestamp1dAgo}`).then((b) => b.height),
-    utils.getPriceApiData(`/block/avax/${timestamp7dAgo}`).then((b) => b.height),
-  ]);
-
-  const [rateNow, rate1dAgo, rate7dAgo] = await Promise.all([
-    sdk.api.abi.call({
+    utils.getRateGrowth({
+      chain: 'avax',
       target: SAVAX_ADDRESS,
       abi: abi.getPooledAvaxByShares,
       params: [ONE_E18],
-      chain: 'avax',
-    }),
-    sdk.api.abi.call({
-      target: SAVAX_ADDRESS,
-      abi: abi.getPooledAvaxByShares,
-      params: [ONE_E18],
-      chain: 'avax',
-      block: block1dAgo,
-    }),
-    sdk.api.abi.call({
-      target: SAVAX_ADDRESS,
-      abi: abi.getPooledAvaxByShares,
-      params: [ONE_E18],
-      chain: 'avax',
-      block: block7dAgo,
     }),
   ]);
-
-  const apyBase =
-    rate1dAgo.output > 0
-      ? ((rateNow.output / rate1dAgo.output) ** 365 - 1) * 100
-      : 0;
-  const apyBase7d =
-    rate7dAgo.output > 0
-      ? ((rateNow.output / rate7dAgo.output) ** (365 / 7) - 1) * 100
-      : 0;
 
   const priceKey = `avax:${AVAX_ADDRESS}`;
   const avaxPrice = (await utils.getPriceApiData(`/prices/current/${priceKey}`)).coins[priceKey]?.price;
@@ -84,8 +54,8 @@ const main = async () => {
       symbol: 'sAVAX',
       tvlUsd,
       apyBase,
-      apyBase7d,
-      ...(Number(rateNow.output) / 1e18 > 0 && { pricePerShare: Number(rateNow.output) / 1e18 }),
+      apyBase7d: apyBase,
+      pricePerShare: rate / 1e18,
       underlyingTokens: [AVAX_ADDRESS],
       poolMeta: 'Unstaking Cooldown: 15days',
       isIntrinsicSource: true,
@@ -97,5 +67,6 @@ module.exports = {
   protocolId: '1427',
   timetravel: false,
   apy: main,
+  apyWindowDays: 7,
   url: 'https://staking.benqi.fi/stake',
 };
