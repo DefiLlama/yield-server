@@ -119,9 +119,9 @@ const getChainPools = async (chain: string, vaults: UpshiftApiVault[]) => {
     const oneUnderlyingToken = 10 ** Number(decimals[i]);
     const sharePrice = Number(sharePrices[i]);
     const prevSharePrice = Number(prevSharePrices[i]);
-    if (!sharePrice || !prevSharePrice || decimals[i] === null) {
+    if (!sharePrice || !prevSharePrice || !symbols[i] || decimals[i] === null) {
       console.log(
-        `upshift: Skipping ${vault.vault_name} on ${chain}, missing decimals or ${LOOKBACK_DAYS}d share price`
+        `upshift: Skipping ${vault.vault_name} on ${chain}, missing token details or ${LOOKBACK_DAYS}d share price`
       );
       return [];
     }
