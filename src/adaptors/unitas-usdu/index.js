@@ -9,10 +9,6 @@ const STAKE_POOL = 'CFgrWjb9DYKVqf7QyQfmwjboDDkXpFHQ6292rnYxrjsa';
 const DISTRIBUTE_ACCOUNT = "AmAcmYeJgxdHfoMSb3zwWFFPwWivADiyMozHwg5WyTtW"
 const DISTRIBUTOR_DISCRIMINATOR = "FytrVezW"
 
-const EVENTS = {
-    RewardsReceived: 'event RewardsReceived(uint256 indexed amount, uint256 newVestingUSDuAmount)',
-};
-
 const config = {
     solana: {
         rpc_url: 'https://api.mainnet-beta.solana.com',
@@ -136,36 +132,6 @@ async function apySol() {
     return [tvlUsd, apyBase]
 }
 
-async function getLogs() {
-    const currentBlock = await sdk.api.util.getLatestBlock('bsc');
-
-    const toBlock = currentBlock.number;
-
-    //deployment block of susdu
-    const fromBlock = 69059010
-
-    const logs = [];
-    for (let i = toBlock; i > fromBlock; i -= 10000) {
-        const start = Math.max(i - 10000, fromBlock);
-        const lg = await sdk.getEventLogs({
-            target: config.bsc.susdu,
-            eventAbi: EVENTS.RewardsReceived,
-            fromBlock: start,
-            toBlock: i,
-            chain: 'bsc',
-        })
-        logs.push(...lg)
-
-        if (lg.length !== 0) {
-            break;
-        }
-    }
-
-    logs.sort((a, b) => b.blockNumber - a.blockNumber);
-
-    return logs;
-}
-
 async function apyBsc() {
     const tvlUsd =
         (await sdk.api.abi.call({
@@ -174,17 +140,12 @@ async function apyBsc() {
             chain: 'bsc',
         })).output / 1e18;
 
-    const logs = await getLogs()
-
-    if (!logs.length) {
-        throw new Error('No RewardsReceived events found on BSC');
-    }
-
-    const rewardsReceived = Number(logs[0].args.amount) / 1e18;
-
-    const aprBase = ((rewardsReceived * 3 * 365) / tvlUsd) * 100;
-    // weekly compounding
-    const apyBase = utils.aprToApy(aprBase, 52);
+    const { apyBase } = await utils.getRateGrowth({
+        chain: 'bsc',
+        target: config.bsc.susdu,
+        abi: 'function convertToAssets(uint256 shares) view returns (uint256)',
+        params: ['1000000000000000000'],
+    });
 
     return [tvlUsd, apyBase]
 }
