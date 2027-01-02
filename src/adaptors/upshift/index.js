@@ -74,12 +74,22 @@ const convertToAssetsAbi = {
     type: 'function',
 };
 
+const SHARE_PRICE_SCALE = 10n ** 18n;
+
+const annualizeSharePriceGrowth = (curr, old) => {
+    if (old <= 0n || curr <= 0n) return null;
+    const growth = Number(((curr - old) * SHARE_PRICE_SCALE) / old) / 1e18;
+    const apy = (Math.pow(1 + growth, 365 / LOOKBACK_DAYS) - 1) * 100;
+    return Number.isFinite(apy) ? apy : null;
+};
+
 // Batch-fetch 7d share prices for all pools on a chain, used as apyBase fallback when registry has no data
 const calcApyBase7dBatch = async (standardPools, customPoolAddrs, vaultData, chainKey) => {
     const result = {};
     try {
-        const [olderBlock] = await utils.getBlocksByTime(
-            [Math.floor(Date.now() / 1000) - LOOKBACK_DAYS * SECONDS_PER_DAY],
+        const dayStart = Math.floor(Date.now() / 1000 / SECONDS_PER_DAY) * SECONDS_PER_DAY;
+        const [currentBlock, olderBlock] = await utils.getBlocksByTime(
+            [dayStart, dayStart - LOOKBACK_DAYS * SECONDS_PER_DAY],
             chainKey
         );
 
@@ -91,7 +101,7 @@ const calcApyBase7dBatch = async (standardPools, customPoolAddrs, vaultData, cha
             }));
 
             const [currentRes, olderRes] = await Promise.all([
-                sdk.api.abi.multiCall({ calls, abi: convertToAssetsAbi, chain: chainKey, permitFailure: true }),
+                sdk.api.abi.multiCall({ calls, abi: convertToAssetsAbi, chain: chainKey, block: currentBlock, permitFailure: true }),
                 sdk.api.abi.multiCall({ calls, abi: convertToAssetsAbi, chain: chainKey, block: olderBlock, permitFailure: true }),
             ]);
 
@@ -102,10 +112,8 @@ const calcApyBase7dBatch = async (standardPools, customPoolAddrs, vaultData, cha
                 const curr = BigInt(currRaw);
                 const old = BigInt(oldRaw);
                 if (old > 0n && curr > 0n) {
-                    // Scale numerator by 1e18 to preserve precision in integer division
-                    const SCALE = 10n ** 18n;
-                    const ratio = ((curr - old) * SCALE) / old;
-                    result[standardPools[i]] = Number(ratio) / 1e18 * (365 / LOOKBACK_DAYS) * 100;
+                    const apy = annualizeSharePriceGrowth(curr, old);
+                    if (apy !== null) result[standardPools[i]] = apy;
                 }
             }
         }
@@ -116,7 +124,7 @@ const calcApyBase7dBatch = async (standardPools, customPoolAddrs, vaultData, cha
             if (!cv.sharePriceAbi) continue;
             try {
                 const [curr, old] = await Promise.all([
-                    sdk.api.abi.call({ target: addr, abi: cv.sharePriceAbi, chain: chainKey }),
+                    sdk.api.abi.call({ target: addr, abi: cv.sharePriceAbi, chain: chainKey, block: currentBlock }),
                     sdk.api.abi.call({ target: addr, abi: cv.sharePriceAbi, chain: chainKey, block: olderBlock }),
                 ]);
                 const currRaw = curr.output;
@@ -128,10 +136,8 @@ const calcApyBase7dBatch = async (standardPools, customPoolAddrs, vaultData, cha
                 const currVal = BigInt(currRaw);
                 const oldVal = BigInt(oldRaw);
                 if (oldVal > 0n && currVal > 0n) {
-                    const SCALE = 10n ** 18n;
-                    const ratio = ((currVal - oldVal) * SCALE) / oldVal;
-                    const apy = Number(ratio) / 1e18 * (365 / LOOKBACK_DAYS) * 100;
-                    if (isFinite(apy)) {
+                    const apy = annualizeSharePriceGrowth(currVal, oldVal);
+                    if (apy !== null) {
                         result[addr] = apy;
                     } else {
                         console.log(`Custom vault ${addr}: non-finite APY (curr=${currRaw}, old=${oldRaw})`);
