@@ -41,12 +41,21 @@ const poolsFunction = async () => {
 };
 
 /**
- * Compute the staked iUSD pools using Ethereum's ERC4626 APY.
+ * Compute the staked iUSD pools using the 7-day growth of Ethereum's siUSD rate.
  */
 async function computeStakedTokenAPY() {
   const timestamp = Math.floor(Date.now() / 1000);
   const [blockNow] = await utils.getBlocksByTime([timestamp], 'ethereum');
-  const ethereumInfo = await utils.getERC4626Info(siUSDAddress, 'ethereum', timestamp);
+  // getERC4626Info uses a 1-day window, and the yield reaches the rate unevenly.
+  const [ethereumInfo, { apyBase }] = await Promise.all([
+    utils.getERC4626Info(siUSDAddress, 'ethereum', timestamp),
+    utils.getRateGrowth({
+      chain: 'ethereum',
+      target: siUSDAddress,
+      abi: 'function convertToAssets(uint256 shares) view returns (uint256)',
+      params: ['1000000000000000000'],
+    }),
+  ]);
 
   const pools = [];
   const ethereumPool = {
@@ -55,7 +64,7 @@ async function computeStakedTokenAPY() {
     project: 'infinifi',
     symbol: 'siUSD',
     tvlUsd: parseFloat(ethers.utils.formatUnits(ethereumInfo.tvl, 18)),
-    apyBase: ethereumInfo.apyBase,
+    apyBase,
     pricePerShare: ethereumInfo.pricePerShare,
     poolMeta: 'Staked iUSD',
     url: 'https://infinifi.xyz/',
@@ -89,7 +98,7 @@ async function computeStakedTokenAPY() {
 
     // add L2 pool
     try {
-      pools.push(await computeL2StakedTokenAPY(chain, config, ethereumInfo));
+      pools.push(await computeL2StakedTokenAPY(chain, config, { ...ethereumInfo, apyBase }));
     } catch (error) {
       console.error(`Error computing L2 staked token APY for ${chain}:`, error);
     }
@@ -129,14 +138,14 @@ async function computeL2StakedTokenAPY(chain, config, ethereumInfo) {
 
 /**
  * Compute the APY for the locked tokens, this is a bit more complex, we need to get the exchange rate for the bucket and the total supply of the bucket
- * This is done using multicalls to the locking controller contract and querying for blockNow and blockYesterday
+ * This is done using multicalls to the locking controller contract and querying for blockNow and a block 7 days ago
  * @returns {Promise<{pool: string;chain: any;project: string;symbol: any;tvlUsd: number;apyBase: number;poolMeta: string;url: string;}[]>}
  */
 async function computeLockedTokensAPY() {
   const pools = [];
-  const dateNow = Math.round(Date.now() / 1000);
-  const dateOneDayAgo = dateNow - 24 * 60 * 60;
-  const [blockOneDayAgo, blockNow] = await utils.getBlocksByTime([dateOneDayAgo, dateNow], 'ethereum');
+  const dateNow = Math.floor(Date.now() / 1000);
+  const date7dAgo = dateNow - 7 * 24 * 60 * 60;
+  const [block7dAgo, blockNow] = await utils.getBlocksByTime([date7dAgo, dateNow], 'ethereum');
   const buckets = [1, 2, 4, 6, 8, 13];
 
   const multicallOptionsNow = {
@@ -160,19 +169,19 @@ async function computeLockedTokensAPY() {
     chain: 'ethereum',
   };
 
-  const multicallOptionsOneDayAgo = {
+  const multicallOptions7dAgo = {
     abi: lockingControllerCallData.exchangeRateAbi,
     calls: buckets.map((bucket) => ({
       target: lockingControllerCallData.address,
       params: [bucket.toString()],
     })),
-    block: blockOneDayAgo,
+    block: block7dAgo,
     chain: 'ethereum',
   };
 
   const multicallNow = await sdk.api.abi.multiCall(multicallOptionsNow);
   const multicallBucketsNow = await sdk.api.abi.multiCall(multicallOptionsTotalSupplyNow);
-  const multicallOneDayAgo = await sdk.api.abi.multiCall(multicallOptionsOneDayAgo);
+  const multicall7dAgo = await sdk.api.abi.multiCall(multicallOptions7dAgo);
 
   for (let i = 0; i < buckets.length; i++) {
     const bucket = buckets[i];
@@ -181,10 +190,10 @@ async function computeLockedTokensAPY() {
     const tokenAddress = bucketData.output[0];
     const totalSupplyNow = bucketData.output[1];
     const totalSupplyNowNormalized = parseFloat(ethers.utils.formatUnits(totalSupplyNow, 18));
-    const exchangeRateOneDayAgo = multicallOneDayAgo.output[i];
+    const exchangeRate7dAgo = multicall7dAgo.output[i];
     const exchangeRateNowNormalized = parseFloat(ethers.utils.formatUnits(exchangeRateNow.output, 18));
-    const exchangeRateOneDayAgoNormalized = parseFloat(ethers.utils.formatUnits(exchangeRateOneDayAgo.output, 18));
-    const apy = (exchangeRateNowNormalized / exchangeRateOneDayAgoNormalized) ** 365 * 100 - 100;
+    const exchangeRate7dAgoNormalized = parseFloat(ethers.utils.formatUnits(exchangeRate7dAgo.output, 18));
+    const apy = (exchangeRateNowNormalized / exchangeRate7dAgoNormalized) ** (365 / 7) * 100 - 100;
 
     pools.push({
       pool: `${tokenAddress}-ethereum`.toLowerCase(),
@@ -193,6 +202,7 @@ async function computeLockedTokensAPY() {
       symbol: `liUSD-${bucket}w`,
       tvlUsd: totalSupplyNowNormalized,
       apyBase: apy,
+      pricePerShare: exchangeRateNowNormalized,
       poolMeta: `Locked iUSD - ${bucket} week${bucket > 1 ? 's' : ''}`,
       url: 'https://infinifi.xyz/',
       underlyingTokens: [iUSDAddress],
@@ -206,5 +216,6 @@ module.exports = {
   protocolId: '6245',
   timetravel: true,
   apy: poolsFunction,
+  apyWindowDays: 7,
   url: 'https://infinifi.xyz/',
 };
